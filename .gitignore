@@ -1,0 +1,20 @@
+## .NET build output
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+*.user
+*.suo
+.vs/
+.vscode/
+.idea/
+
+## Test results / coverage
+TestResults/
+*.trx
+coverage*.xml
+coverage*.json
+
+## Misc
+*.log
+.DS_Store

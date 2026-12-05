@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>ShadowDiff.Core</RootNamespace>
+    <Description>Semantic JSON diff engine for ShadowDiff. No ASP.NET dependency.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ShadowDiff.Core.Tests" />
+  </ItemGroup>
+
+</Project>
