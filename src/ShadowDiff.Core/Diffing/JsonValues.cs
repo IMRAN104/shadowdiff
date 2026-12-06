@@ -313,3 +313,314 @@ internal static class JsonValues
                 return value;
             }
 
+            return JsonSerializer.Deserialize<string>(node.ToJsonString())!; // CLR-backed values such as char or Guid
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JsonException)
+        {
+            // A parsed string holding a lone surrogate cannot be materialized by
+            // System.Text.Json (it refuses incomplete UTF-16 — TryGetValue itself throws,
+            // as does re-serializing the node). Decode the source literal code unit by
+            // code unit instead: the result is the exact code-unit sequence the JSON text
+            // denotes, so "\uD800" and "\ud800" decode identically and neither can collide
+            // with a decoded ordinary string (the earlier raw-literal fallback did both —
+            // it compared quoted source text against decoded values).
+            return node.AsValue().TryGetValue<JsonElement>(out var element)
+                ? DecodeStringLiteral(element.GetRawText())
+                : node.ToJsonString(DisplayOptions);
+        }
+    }
+
+    /// <summary>
+    /// Decodes a JSON string literal (including its surrounding quotes) into the code-unit
+    /// sequence it denotes, preserving lone surrogates that <see cref="JsonElement.GetString"/>
+    /// refuses. Only called for parser-validated literals, so escapes are well-formed.
+    /// </summary>
+    internal static string DecodeStringLiteral(string rawLiteral)
+    {
+        var builder = new StringBuilder(rawLiteral.Length);
+        for (var i = 1; i < rawLiteral.Length - 1; i++)
+        {
+            var c = rawLiteral[i];
+            if (c != '\\')
+            {
+                builder.Append(c);
+                continue;
+            }
+
+            var escaped = rawLiteral[++i];
+            switch (escaped)
+            {
+                case '"': builder.Append('"'); break;
+                case '\\': builder.Append('\\'); break;
+                case '/': builder.Append('/'); break;
+                case 'b': builder.Append('\b'); break;
+                case 'f': builder.Append('\f'); break;
+                case 'n': builder.Append('\n'); break;
+                case 'r': builder.Append('\r'); break;
+                case 't': builder.Append('\t'); break;
+                case 'u':
+                    builder.Append((char)int.Parse(rawLiteral.AsSpan(i + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+                    i += 4;
+                    break;
+                default: builder.Append(escaped); break; // unreachable for validated JSON
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// Throws <see cref="InvalidOperationException"/> when a parsed string element cannot be
+    /// decoded at all — its literal bytes are not valid UTF-8, so even the raw text cannot be
+    /// transcoded. Lone-surrogate escapes decode fine and do not throw. Called at parse time
+    /// so an undecodable document is reported as a parse error instead of throwing mid-comparison.
+    /// </summary>
+    internal static void EnsureDecodable(JsonElement element)
+    {
+        try
+        {
+            _ = element.GetString();
+            return;
+        }
+        catch (InvalidOperationException)
+        {
+            // Lone surrogates land here too; the lenient decode below separates them from
+            // genuinely undecodable content.
+        }
+
+        try
+        {
+            _ = DecodeStringLiteral(element.GetRawText());
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidOperationException(
+                "A JSON string value cannot be decoded (its literal bytes are not valid UTF-8).", ex);
+        }
+    }
+
+    public static bool ReadBoolean(JsonNode node) => node.GetValueKind() == JsonValueKind.True;
+
+    public static JsonNumber ReadNumber(JsonNode node)
+    {
+        var value = node.AsValue();
+        var text = value.TryGetValue<JsonElement>(out var element)
+            ? element.GetRawText()
+            : value.ToJsonString();
+        return JsonNumber.Parse(text);
+    }
+
+    /// <summary>Compact JSON text of a number or boolean leaf (raw token text for parsed numbers).</summary>
+    public static string FormatScalar(JsonNode node) => node.ToJsonString(DisplayOptions);
+
+    /// <summary>JSON-string-escapes <paramref name="value"/> with the display encoder (no HTML escaping).</summary>
+    public static string Encode(ReadOnlySpan<char> value) =>
+        EncodeWith(JavaScriptEncoder.UnsafeRelaxedJsonEscaping, value);
+
+    /// <summary>JSON-string-escapes <paramref name="value"/> with the default encoder (canonical forms).</summary>
+    internal static string EncodeDefault(ReadOnlySpan<char> value) =>
+        EncodeWith(JavaScriptEncoder.Default, value);
+
+    /// <summary>
+    /// Encodes with <paramref name="encoder"/>, except that lone surrogates are emitted as
+    /// <c>\uXXXX</c> escapes by hand: <see cref="JsonEncodedText.Encode(ReadOnlySpan{char}, JavaScriptEncoder)"/>
+    /// transcodes its input to UTF-8 and throws on unpaired surrogates, while a decoded JSON
+    /// string may legitimately hold them (see <see cref="DecodeStringLiteral"/>). Valid
+    /// surrogate pairs pass through the encoder untouched.
+    /// </summary>
+    private static string EncodeWith(JavaScriptEncoder encoder, ReadOnlySpan<char> value)
+    {
+        if (!ContainsLoneSurrogate(value))
+        {
+            return JsonEncodedText.Encode(value, encoder).Value;
+        }
+
+        var builder = new StringBuilder(value.Length + 8);
+        var runStart = 0;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+            {
+                i++; // valid pair: stays in the clean run
+                continue;
+            }
+
+            if (!char.IsSurrogate(c))
+            {
+                continue;
+            }
+
+            if (i > runStart)
+            {
+                builder.Append(JsonEncodedText.Encode(value[runStart..i], encoder).Value);
+            }
+
+            builder.Append("\\u").Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+            runStart = i + 1;
+        }
+
+        if (runStart < value.Length)
+        {
+            builder.Append(JsonEncodedText.Encode(value[runStart..], encoder).Value);
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool ContainsLoneSurrogate(ReadOnlySpan<char> value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]))
+            {
+                if (i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+                {
+                    i++;
+                    continue;
+                }
+
+                return true;
+            }
+
+            if (char.IsLowSurrogate(value[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static string Truncate(string text, int maxLength)
+    {
+        if (text.Length <= maxLength)
+        {
+            return text;
+        }
+
+        var cut = char.IsHighSurrogate(text[maxLength - 1]) ? maxLength - 1 : maxLength;
+        return string.Concat(text.AsSpan(0, cut), "…");
+    }
+
+    /// <summary>
+    /// The node's own JSON text, assembled from this class's surrogate-safe primitives
+    /// (never <see cref="JsonNode.ToJsonString()"/>, which rejects lone surrogates the
+    /// reader accepts). Used as a deterministic tiebreak between canonically identical
+    /// elements: numbers keep their source spelling (1 vs 1.0), strings are re-encoded
+    /// from their decoded value, containers keep their stored member order.
+    /// </summary>
+    internal static string RawForm(JsonNode? node)
+    {
+#pragma warning disable CA1031 // A tiebreak must never throw; see the fallback below.
+        try
+        {
+            var builder = new StringBuilder();
+            WriteRawForm(node, builder);
+            return builder.ToString();
+        }
+        catch (Exception)
+        {
+            // Last-resort guard (the writer below already degrades per node): the
+            // tiebreak must never throw, so fall back to a fixed sentinel.
+            return string.Empty;
+        }
+#pragma warning restore CA1031
+    }
+
+    // Iterative, with an explicit work stack: programmatic subtrees are not depth-capped
+    // by a parser, and a recursive writer would need a depth cap — which would erase raw
+    // distinctions below the cap and hand tied elements back to index order. Each node is
+    // processed ATOMICALLY: everything fallible about it (classification, scalar text,
+    // the child snapshot) is computed before anything is appended for it, so a node that
+    // defies classification or materialization — a JsonValue wrapping a CLR array, a
+    // JsonObject with duplicate names — degrades to a "?" marker for THAT node only, and
+    // the rest of the element's raw form (the spellings that break canonical ties)
+    // survives.
+    private static void WriteRawForm(JsonNode? root, StringBuilder builder)
+    {
+        var work = new Stack<(JsonNode? Node, string? Literal)>();
+        work.Push((root, null));
+        while (work.Count > 0)
+        {
+            var (node, literal) = work.Pop();
+            if (literal is not null)
+            {
+                builder.Append(literal);
+                continue;
+            }
+
+            string? scalar = null;
+            List<JsonNode?>? items = null;
+            List<KeyValuePair<string, JsonNode?>>? properties = null;
+#pragma warning disable CA1031 // Per-node degradation is the design; see the comment above.
+            try
+            {
+                switch (TypeOf(node))
+                {
+                    case JsonType.Null:
+                        scalar = "null";
+                        break;
+                    case JsonType.Boolean:
+                        scalar = node!.GetValue<bool>() ? "true" : "false";
+                        break;
+                    case JsonType.Number:
+                        scalar = FormatScalar(node!);
+                        break;
+                    case JsonType.String:
+                        scalar = "\"" + EncodeDefault(ReadString(node!)) + "\"";
+                        break;
+                    case JsonType.Array:
+                        items = node!.AsArray().ToList();
+                        break;
+                    case JsonType.Object:
+                        properties = node!.AsObject().ToList();
+                        break;
+                }
+            }
+            catch (Exception)
+            {
+                builder.Append('?');
+                continue;
+            }
+#pragma warning restore CA1031
+
+            if (scalar is not null)
+            {
+                builder.Append(scalar);
+            }
+            else if (items is not null)
+            {
+                builder.Append('[');
+                work.Push((null, "]"));
+                for (var i = items.Count - 1; i >= 0; i--)
+                {
+                    work.Push((items[i], null));
+                    if (i > 0)
+                    {
+                        work.Push((null, ","));
+                    }
+                }
+            }
+            else if (properties is not null)
+            {
+                builder.Append('{');
+                work.Push((null, "}"));
+                for (var i = properties.Count - 1; i >= 0; i--)
+                {
+                    work.Push((properties[i].Value, null));
+                    work.Push((null, ":"));
+                    work.Push((null, "\"" + EncodeDefault(properties[i].Key) + "\""));
+                    if (i > 0)
+                    {
+                        work.Push((null, ","));
+                    }
+                }
+            }
+            else
+            {
+                builder.Append('?');
+            }
+        }
+    }
+}
