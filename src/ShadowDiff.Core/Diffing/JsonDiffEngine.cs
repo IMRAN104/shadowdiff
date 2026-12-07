@@ -883,3 +883,291 @@ public static class JsonDiffEngine
                     Pop();
                 }
 
+                builder.Append(']');
+                return;
+            }
+
+            var elements = new List<string>(node.Count);
+            for (var i = 0; i < node.Count; i++)
+            {
+                var element = new StringBuilder();
+                Push(PathSegment.Item(i));
+                WriteCanonical(node[i], element);
+                Pop();
+                elements.Add(element.ToString());
+            }
+
+            // A nested order-insensitive array must canonicalize identically in any order.
+            elements.Sort(StringComparer.Ordinal);
+            builder.Append('[').AppendJoin(',', elements).Append(']');
+        }
+
+        private void Push(PathSegment segment)
+        {
+            PushUnchecked(segment);
+            if (_path.Count > rules.MaxDepth)
+            {
+                throw new JsonDiffDepthExceededException(JsonPath.Format(_path), rules.MaxDepth);
+            }
+        }
+
+        /// <summary>Push differing segments for the two sides (paired elements of an order-insensitive array).</summary>
+        private void PushPair(PathSegment primarySegment, PathSegment shadowSegment)
+        {
+            var length = JsonPath.FormattedLength(primarySegment);
+            _path.Add(primarySegment);
+            _segmentLengths.Add(length);
+            _pathLength += length;
+            _shadowPath.Add(shadowSegment);
+            if (_path.Count > rules.MaxDepth)
+            {
+                throw new JsonDiffDepthExceededException(JsonPath.Format(_path), rules.MaxDepth);
+            }
+        }
+
+        /// <summary>Push without the depth check, for example rendering (which has its own depth limit).</summary>
+        private void PushUnchecked(PathSegment segment)
+        {
+            var length = JsonPath.FormattedLength(segment);
+            _path.Add(segment);
+            _segmentLengths.Add(length);
+            _pathLength += length;
+            _shadowPath.Add(segment);
+        }
+
+        private void Pop()
+        {
+            var last = _path.Count - 1;
+            _pathLength -= _segmentLengths[last];
+            _segmentLengths.RemoveAt(last);
+            _path.RemoveAt(last);
+            _shadowPath.RemoveAt(last);
+        }
+
+        /// <summary>The path redaction is checked against: the shadow side's own path while its example is formatted.</summary>
+        private List<PathSegment> ActivePath => _formattingShadow ? _shadowPath : _path;
+
+        private void Step()
+        {
+            if (++_steps > rules.MaxTraversalSteps)
+            {
+                throw new BudgetExceededException(ComparisonTruncationReason.MaxTraversalSteps);
+            }
+        }
+
+        private void ReportMissing(JsonNode? primary)
+        {
+            EnsureRoomForDiff();
+            AddDiff(DiffKind.MissingInShadow, Format(primary, shadowSide: false), null);
+        }
+
+        private void ReportExtra(JsonNode? shadow)
+        {
+            EnsureRoomForDiff();
+            AddDiff(DiffKind.ExtraInShadow, null, Format(shadow, shadowSide: true));
+        }
+
+        private void Report(DiffKind kind, JsonNode? primary, JsonNode? shadow)
+        {
+            EnsureRoomForDiff();
+            AddDiff(kind, Format(primary, shadowSide: false), Format(shadow, shadowSide: true));
+        }
+
+        private void ReportText(DiffKind kind, string primaryValue, string shadowValue)
+        {
+            EnsureRoomForDiff();
+            AddDiff(kind, primaryValue, shadowValue);
+        }
+
+        /// <summary>Checks the count and path-size budgets before any example or path text is built.</summary>
+        private void EnsureRoomForDiff()
+        {
+            if (_diffs.Count >= rules.MaxDiffs)
+            {
+                throw new BudgetExceededException(ComparisonTruncationReason.MaxDiffs);
+            }
+
+            if (_outputBytes + (2L * _pathLength) > rules.MaxOutputBytes)
+            {
+                throw new BudgetExceededException(ComparisonTruncationReason.MaxOutputBytes);
+            }
+        }
+
+        private void AddDiff(DiffKind kind, string? primaryValue, string? shadowValue)
+        {
+            var bytes = 2L * (_pathLength + (primaryValue?.Length ?? 0) + (shadowValue?.Length ?? 0));
+            if (_outputBytes + bytes > rules.MaxOutputBytes)
+            {
+                throw new BudgetExceededException(ComparisonTruncationReason.MaxOutputBytes);
+            }
+
+            _outputBytes += bytes;
+            _diffs.Add(new JsonDiff(JsonPath.Format(_path), kind, primaryValue, shadowValue));
+        }
+
+        /// <summary>
+        /// Compact JSON for an example value at the current path (<c>"null"</c> for JSON null), written by a bounded
+        /// writer that stops once <see cref="DiffRules.MaxValueLength"/> is exceeded, so a large subtree is never fully
+        /// serialized.
+        /// </summary>
+        /// <remarks>
+        /// Redaction happens here, before any example text exists: a value at or below a redacted or ignored path is
+        /// written as <see cref="DiffRules.RedactedPlaceholder"/>, at any depth inside the reported value. This is what
+        /// keeps a sensitive child out of the example when its parent is reported wholesale (missing, extra, type or
+        /// null mismatch).
+        /// </remarks>
+        private string Format(JsonNode? node, bool shadowSide)
+        {
+            _formattingShadow = shadowSide;
+            if (rules.IsHidden(ActivePath))
+            {
+                return DiffRules.RedactedPlaceholder;
+            }
+
+            var limit = rules.MaxValueLength;
+            var builder = new StringBuilder(Math.Min(limit + 8, 64));
+            return WriteDisplay(node, builder, limit, depth: 0)
+                ? JsonValues.Truncate(builder.ToString(), limit)
+                : TooDeepToDisplay;
+        }
+
+        /// <summary>
+        /// Writes <paramref name="node"/> until <paramref name="builder"/> holds more than <paramref name="limit"/>
+        /// characters (the caller truncates). Returns <see langword="false"/> if the value is nested too deeply.
+        /// </summary>
+        private bool WriteDisplay(JsonNode? node, StringBuilder builder, int limit, int depth)
+        {
+            Step();
+            if (depth > rules.MaxDepth)
+            {
+                return false;
+            }
+
+            switch (JsonValues.TypeOf(node))
+            {
+                case JsonType.Null:
+                    AppendBounded(builder, "null", limit);
+                    return true;
+                case JsonType.String:
+                    AppendQuotedBounded(builder, JsonValues.ReadString(node!), limit);
+                    return true;
+                case JsonType.Number:
+                case JsonType.Boolean:
+                    AppendBounded(builder, JsonValues.FormatScalar(node!), limit);
+                    return true;
+                case JsonType.Object:
+                    builder.Append('{');
+                    var first = true;
+                    foreach (var (name, value) in node!.AsObject())
+                    {
+                        if (builder.Length > limit)
+                        {
+                            return true;
+                        }
+
+                        builder.Append(first ? "" : ",");
+                        first = false;
+                        AppendQuotedBounded(builder, name, limit);
+                        builder.Append(':');
+                        PushUnchecked(PathSegment.Property(name));
+                        var ok = WriteDisplayChild(value, builder, limit, depth + 1);
+                        Pop();
+                        if (!ok)
+                        {
+                            return false;
+                        }
+                    }
+
+                    builder.Append('}');
+                    return true;
+                case JsonType.Array:
+                    builder.Append('[');
+                    var array = node!.AsArray();
+                    for (var i = 0; i < array.Count; i++)
+                    {
+                        if (builder.Length > limit)
+                        {
+                            return true;
+                        }
+
+                        builder.Append(i == 0 ? "" : ",");
+                        PushUnchecked(PathSegment.Item(i));
+                        var ok = WriteDisplayChild(array[i], builder, limit, depth + 1);
+                        Pop();
+                        if (!ok)
+                        {
+                            return false;
+                        }
+                    }
+
+                    builder.Append(']');
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        /// <summary>Writes a child whose segment is already pushed, redacting it if its path is hidden.</summary>
+        private bool WriteDisplayChild(JsonNode? node, StringBuilder builder, int limit, int depth)
+        {
+            if (rules.IsHidden(ActivePath))
+            {
+                AppendBounded(builder, DiffRules.RedactedPlaceholder, limit);
+                return true;
+            }
+
+            return WriteDisplay(node, builder, limit, depth);
+        }
+
+        private static void AppendBounded(StringBuilder builder, string text, int limit)
+        {
+            var room = limit + 1 - builder.Length;
+            if (room > 0)
+            {
+                builder.Append(text, 0, Math.Min(text.Length, room));
+            }
+        }
+
+        /// <summary>Appends a JSON string literal, encoding only the prefix that can still be displayed.</summary>
+        private static void AppendQuotedBounded(StringBuilder builder, string value, int limit)
+        {
+            builder.Append('"');
+            var room = limit + 1 - builder.Length;
+            if (room <= 0)
+            {
+                return;
+            }
+
+            var take = Math.Min(value.Length, room);
+            if (take < value.Length && take > 0 && char.IsHighSurrogate(value[take - 1]))
+            {
+                take--; // never split a surrogate pair
+            }
+
+            builder.Append(JsonValues.Encode(value.AsSpan(0, take)));
+            if (take == value.Length)
+            {
+                builder.Append('"');
+            }
+            else
+            {
+                // Content was omitted. The caller's truncator adds the ellipsis only when
+                // the built text EXCEEDS the limit — but the surrogate backup above can
+                // leave the builder at or under the limit despite the omission. Append the
+                // ellipsis now as the overflow signal; the truncator normalizes the result.
+                builder.Append('…');
+            }
+        }
+
+        private static void AppendQuoted(StringBuilder builder, string value) =>
+            builder.Append('"').Append(JsonValues.EncodeDefault(value)).Append('"');
+    }
+
+    /// <summary>Unwinds the walk when a per-comparison budget is exceeded; never escapes <see cref="Walker.Run"/>.</summary>
+#pragma warning disable CA1032, CA1064 // Private control-flow exception: no public constructors or visibility needed.
+    private sealed class BudgetExceededException(ComparisonTruncationReason reason) : Exception
+#pragma warning restore CA1032, CA1064
+    {
+        public ComparisonTruncationReason Reason { get; } = reason;
+    }
+}
