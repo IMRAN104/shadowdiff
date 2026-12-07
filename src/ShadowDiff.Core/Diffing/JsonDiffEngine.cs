@@ -574,3 +574,312 @@ public static class JsonDiffEngine
                 primaryRaw[i] = RawForm(primary[i]);
             }
 
+            // Seeding processes primary elements in the same (canonical, raw, index) order
+            // the search below uses: with tied primary elements ([1, 1.0]) competing for one
+            // shadow match, input order would decide which spelling is left over — and with
+            // it, under a tight output budget, the report. In this order the leftover set
+            // is a function of the two multisets on BOTH sides.
+            var freeShadow = shadow.Count;
+            foreach (var i in Enumerable.Range(0, primary.Count)
+                .OrderBy(i => primaryKeys[i], StringComparer.Ordinal)
+                .ThenBy(i => primaryRaw[i], StringComparer.Ordinal)
+                .ThenBy(i => i))
+            {
+                if (available.TryGetValue(primaryKeys[i], out var indices) && indices.TryDequeue(out var j))
+                {
+                    ofPrimary[i] = j;
+                    ofShadow[j] = i;
+                    freeShadow--;
+                }
+                else if (stopOnFirstFailure && rules.NumericTolerance == 0m)
+                {
+                    return false;
+                }
+            }
+
+            if (rules.NumericTolerance == 0m)
+            {
+                return !ofPrimary.Contains(-1);
+            }
+
+            // With a tolerance, several maximum matchings can exist and they leave different
+            // leftovers — so the search order decides the report. Both the roots and the
+            // candidates are examined in canonical-form order, ties broken by raw text
+            // (index only between byte-identical elements), which makes the chosen matching
+            // a function of the two multisets alone: permuting either array cannot change
+            // which elements are left over, and therefore cannot change the report.
+            if (freeShadow == 0 || !ofPrimary.Contains(-1))
+            {
+                // Nothing left to search: every primary element is seeded, or no shadow
+                // element is free for an augmenting path to end at. (Also skips the sorts
+                // below for fully seeded comparisons.)
+                return !ofPrimary.Contains(-1);
+            }
+
+            var primaryOrder = Enumerable.Range(0, primary.Count)
+                .OrderBy(i => primaryKeys[i], StringComparer.Ordinal).ThenBy(i => primaryRaw[i], StringComparer.Ordinal).ThenBy(i => i).ToArray();
+            var shadowOrder = Enumerable.Range(0, shadow.Count)
+                .OrderBy(j => shadowKeys[j], StringComparer.Ordinal).ThenBy(j => shadowRaw[j], StringComparer.Ordinal).ThenBy(j => j).ToArray();
+
+            var visitedStamp = new int[shadow.Count];
+            var stamp = 0;
+            var frames = new List<(int Primary, int Next, int Via)>();
+            foreach (var root in primaryOrder)
+            {
+                if (freeShadow == 0)
+                {
+                    break;
+                }
+
+                if (ofPrimary[root] >= 0)
+                {
+                    continue;
+                }
+
+                if (Augment(root, ++stamp))
+                {
+                    freeShadow--;
+                }
+                else if (stopOnFirstFailure)
+                {
+                    return false;
+                }
+            }
+
+            return !ofPrimary.Contains(-1);
+
+            // Iterative DFS for an augmenting path from `start`, so long paths cannot exhaust the stack. Each frame is
+            // a primary element, the next position in the canonical candidate order to try, and the shadow element
+            // through which it was reached.
+            bool Augment(int start, int currentStamp)
+            {
+                frames.Clear();
+                frames.Add((start, 0, -1));
+                while (frames.Count > 0)
+                {
+                    var top = frames.Count - 1;
+                    var (node, nextPos, via) = frames[top];
+                    if (nextPos >= shadowOrder.Length)
+                    {
+                        frames.RemoveAt(top);
+                        continue;
+                    }
+
+                    frames[top] = (node, nextPos + 1, via);
+                    var next = shadowOrder[nextPos];
+                    Step(); // every candidate examination is charged, including visited/self skips
+                    if (visitedStamp[next] == currentStamp || ofPrimary[node] == next)
+                    {
+                        continue;
+                    }
+                    PushPair(PathSegment.Item(node), PathSegment.Item(next));
+                    var compatible = Equivalent(primary[node], shadow[next]);
+                    Pop();
+                    if (!compatible)
+                    {
+                        continue;
+                    }
+
+                    visitedStamp[next] = currentStamp;
+                    if (ofShadow[next] >= 0)
+                    {
+                        frames.Add((ofShadow[next], 0, next));
+                        continue;
+                    }
+
+                    // Each frame's primary element takes the shadow element through which the next frame was reached.
+                    var take = next;
+                    for (var k = top; k >= 0; k--)
+                    {
+                        ofPrimary[frames[k].Primary] = take;
+                        ofShadow[take] = frames[k].Primary;
+                        take = frames[k].Via;
+                    }
+
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Whether <see cref="Compare"/> would report no diffs for the pair at the current path: numbers within
+        /// <see cref="DiffRules.NumericTolerance"/>, other scalars exact, objects and arrays recursively (nested
+        /// order-insensitive arrays by perfect matching), ignored sub-paths equal to anything. Charges the
+        /// traversal-step budget like the walk itself.
+        /// </summary>
+        private bool Equivalent(JsonNode? primary, JsonNode? shadow)
+        {
+            Step();
+            if (rules.IsIgnored(_path))
+            {
+                return true;
+            }
+
+            var type = JsonValues.TypeOf(primary);
+            if (type != JsonValues.TypeOf(shadow))
+            {
+                return false;
+            }
+
+            return type switch
+            {
+                JsonType.Null => true,
+                JsonType.Object => EquivalentObjects(primary!.AsObject(), shadow!.AsObject()),
+                JsonType.Array => EquivalentArrays(primary!.AsArray(), shadow!.AsArray()),
+                JsonType.Number => JsonValues.ReadNumber(primary!).IsWithin(JsonValues.ReadNumber(shadow!), rules.NumericTolerance),
+                JsonType.String => string.Equals(JsonValues.ReadString(primary!), JsonValues.ReadString(shadow!), StringComparison.Ordinal),
+                JsonType.Boolean => JsonValues.ReadBoolean(primary!) == JsonValues.ReadBoolean(shadow!),
+                _ => true,
+            };
+        }
+
+        private bool EquivalentObjects(JsonObject primary, JsonObject shadow)
+        {
+            foreach (var (name, primaryValue) in primary)
+            {
+                Push(PathSegment.Property(name));
+                Step();
+                var equivalent = shadow.TryGetPropertyValue(name, out var shadowValue)
+                    ? Equivalent(primaryValue, shadowValue)
+                    : rules.IsIgnored(_path);
+                Pop();
+                if (!equivalent)
+                {
+                    return false;
+                }
+            }
+
+            foreach (var (name, _) in shadow)
+            {
+                if (primary.ContainsKey(name))
+                {
+                    continue;
+                }
+
+                Push(PathSegment.Property(name));
+                Step();
+                var ignored = rules.IsIgnored(_path);
+                Pop();
+                if (!ignored)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool EquivalentArrays(JsonArray primary, JsonArray shadow)
+        {
+            if (primary.Count != shadow.Count)
+            {
+                return false; // Compare reports the length mismatch
+            }
+
+            if (rules.IsOrderInsensitive(_path))
+            {
+                return MatchUnordered(primary, shadow, stopOnFirstFailure: true, out _, out _);
+            }
+
+            for (var i = 0; i < primary.Count; i++)
+            {
+                Push(PathSegment.Item(i));
+                var equivalent = Equivalent(primary[i], shadow[i]);
+                Pop();
+                if (!equivalent)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private string CanonicalElement(JsonNode? element, int index)
+        {
+            var builder = new StringBuilder();
+            Push(PathSegment.Item(index));
+            WriteCanonical(element, builder);
+            Pop();
+            return builder.ToString();
+        }
+
+        /// <summary>
+        /// The element's own JSON text, used only as a deterministic tiebreak between
+        /// canonically identical elements (1 vs 1.0): parsed numbers keep their source
+        /// spelling, so the text distinguishes spellings the canonical form unifies.
+        /// Built by <see cref="JsonValues.RawForm"/> from surrogate-safe primitives —
+        /// never <see cref="JsonNode.ToJsonString()"/>, which throws on lone surrogates.
+        /// </summary>
+        private static string RawForm(JsonNode? element) => JsonValues.RawForm(element);
+
+        private void WriteCanonical(JsonNode? node, StringBuilder builder)
+        {
+            Step();
+            if (rules.IsIgnored(_path))
+            {
+                builder.Append('~'); // ignored values are equal to anything
+                return;
+            }
+
+            switch (JsonValues.TypeOf(node))
+            {
+                case JsonType.Null:
+                    builder.Append("null");
+                    break;
+                case JsonType.Boolean:
+                    builder.Append(JsonValues.ReadBoolean(node!) ? "true" : "false");
+                    break;
+                case JsonType.Number:
+                    builder.Append(JsonValues.ReadNumber(node!).ToCanonicalString());
+                    break;
+                case JsonType.String:
+                    AppendQuoted(builder, JsonValues.ReadString(node!));
+                    break;
+                case JsonType.Object:
+                    WriteCanonicalObject(node!.AsObject(), builder);
+                    break;
+                case JsonType.Array:
+                    WriteCanonicalArray(node!.AsArray(), builder);
+                    break;
+            }
+        }
+
+        private void WriteCanonicalObject(JsonObject node, StringBuilder builder)
+        {
+            builder.Append('{');
+            var first = true;
+            foreach (var (name, value) in node.OrderBy(p => p.Key, StringComparer.Ordinal))
+            {
+                Push(PathSegment.Property(name));
+                if (!rules.IsIgnored(_path))
+                {
+                    builder.Append(first ? "" : ",");
+                    AppendQuoted(builder, name);
+                    builder.Append(':');
+                    WriteCanonical(value, builder);
+                    first = false;
+                }
+
+                Pop();
+            }
+
+            builder.Append('}');
+        }
+
+        private void WriteCanonicalArray(JsonArray node, StringBuilder builder)
+        {
+            if (!rules.IsOrderInsensitive(_path))
+            {
+                // Ordered: write straight through instead of copying every element's text up a level.
+                builder.Append('[');
+                for (var i = 0; i < node.Count; i++)
+                {
+                    builder.Append(i == 0 ? "" : ",");
+                    Push(PathSegment.Item(i));
+                    WriteCanonical(node[i], builder);
+                    Pop();
+                }
+
