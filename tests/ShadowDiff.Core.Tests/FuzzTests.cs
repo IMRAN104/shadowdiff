@@ -605,3 +605,301 @@ public class FuzzTests
             _ => new Null(),
         };
 
+        public static NumberValue RandomNumber(Random r)
+        {
+            if (r.Next(8) == 0)
+            {
+                return new NumberValue(r.Next(2) == 0, "0", 0);
+            }
+
+            var length = r.Next(10) == 0 ? r.Next(20, 60) : r.Next(1, 18);
+            var digits = new StringBuilder();
+            digits.Append((char)('1' + r.Next(9)));
+            for (var i = 1; i < length; i++)
+            {
+                digits.Append((char)('0' + r.Next(10)));
+            }
+
+            var exponent = r.Next(10) switch
+            {
+                < 5 => new BigInteger(r.Next(-8, 9)),
+                < 7 => new BigInteger(r.Next(-30, 31)),
+                < 9 => new BigInteger(r.Next(-1000, 1001)),
+                _ => BigInteger.Parse("1" + new string('0', r.Next(19, 25)), CultureInfo.InvariantCulture) * (r.Next(2) == 0 ? 1 : -1),
+            };
+
+            return new NumberValue(r.Next(3) == 0, digits.ToString().TrimEnd('0'), exponent + (length - digits.ToString().TrimEnd('0').Length));
+        }
+
+        /// <summary>A value differing from <paramref name="value"/> in its last significant digit.</summary>
+        public static NumberValue Near(NumberValue value, Random r)
+        {
+            if (value.Digits == "0")
+            {
+                return new NumberValue(false, "1", r.Next(-4, 1));
+            }
+
+            var last = value.Digits[^1] - '0';
+            var changed = (last + r.Next(1, 9)) % 10;
+            var digits = (value.Digits[..^1] + (char)('0' + changed)).TrimEnd('0');
+            return digits.Length == 0
+                ? new NumberValue(value.Negative, "1", value.Exponent + value.Digits.Length)
+                : value with { Digits = digits, Exponent = value.Exponent + (value.Digits.Length - digits.Length) };
+        }
+
+        /// <summary>Renders sign × digits × 10^exponent with random trailing zeros, point position and exponent spelling.</summary>
+        public static string RenderNumber(NumberValue value, Random r)
+        {
+            var sb = new StringBuilder();
+            if (value.Negative)
+            {
+                sb.Append('-');
+            }
+
+            if (value.Digits == "0")
+            {
+                sb.Append('0');
+                if (r.Next(2) == 0) sb.Append('.').Append('0', r.Next(1, 4));
+                if (r.Next(2) == 0) AppendExponent(sb, r.Next(-20, 21), r);
+                return sb.ToString();
+            }
+
+            var zeros = r.Next(0, 4);
+            var mantissa = value.Digits + new string('0', zeros);
+            var exponent = value.Exponent - zeros;
+            var point = r.Next(-2, mantissa.Length + 1); // digits before the point; <= 0 means "0.000ddd"
+            int fracDigits;
+            if (point <= 0)
+            {
+                sb.Append("0.").Append('0', -point).Append(mantissa);
+                fracDigits = mantissa.Length - point;
+            }
+            else
+            {
+                sb.Append(mantissa, 0, point);
+                fracDigits = mantissa.Length - point;
+                if (fracDigits > 0) sb.Append('.').Append(mantissa, point, fracDigits);
+            }
+
+            var written = exponent + fracDigits;
+            if (!written.IsZero || r.Next(3) == 0)
+            {
+                AppendExponent(sb, written, r);
+            }
+
+            return sb.ToString();
+        }
+
+        private static void AppendExponent(StringBuilder sb, BigInteger exponent, Random r)
+        {
+            sb.Append(r.Next(2) == 0 ? 'e' : 'E');
+            if (exponent.Sign < 0) sb.Append('-');
+            else if (r.Next(2) == 0) sb.Append('+');
+            if (r.Next(5) == 0) sb.Append('0', r.Next(1, 3)); // leading zeros are legal in the exponent
+            sb.Append(BigInteger.Abs(exponent).ToString(CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>A valid UTF-16 string mixing ASCII, controls, JSON metacharacters, BMP text and surrogate pairs.</summary>
+        public static string RandomString(Random r, int maxLength)
+        {
+            var sb = new StringBuilder();
+            var length = r.Next(0, maxLength + 1);
+            for (var i = 0; i < length; i++)
+            {
+                switch (r.Next(10))
+                {
+                    case < 4:
+                        sb.Append((char)r.Next(0x20, 0x7F));
+                        break;
+                    case 4:
+                        sb.Append(r.Next(8) == 0 ? '\u007F' : (char)r.Next(0x00, 0x20));
+                        break;
+                    case 5:
+                        sb.Append("\"\\/"[r.Next(3)]);
+                        break;
+                    case 6:
+                        sb.Append(Specials[r.Next(Specials.Length)]);
+                        break;
+                    case 7:
+                        sb.Append((char)r.Next(0x0080, 0xD800));
+                        break;
+                    default:
+                        sb.Append(char.ConvertFromUtf32(r.Next(0x10000, 0x110000)));
+                        break;
+                }
+            }
+
+            return sb.ToString();
+        }
+
+        public static string Render(Node node, Random style)
+        {
+            var sb = new StringBuilder();
+            Write(node, sb, style);
+            return sb.ToString();
+        }
+
+        private static void Write(Node node, StringBuilder sb, Random style)
+        {
+            switch (node)
+            {
+                case Obj o:
+                    sb.Append('{');
+                    for (var i = 0; i < o.Members.Count; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        Whitespace(sb, style);
+                        WriteString(o.Members[i].Key, sb, style);
+                        Whitespace(sb, style);
+                        sb.Append(':');
+                        Whitespace(sb, style);
+                        Write(o.Members[i].Value, sb, style);
+                    }
+
+                    sb.Append('}');
+                    break;
+                case Arr a:
+                    sb.Append('[');
+                    for (var i = 0; i < a.Items.Count; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        Whitespace(sb, style);
+                        Write(a.Items[i], sb, style);
+                    }
+
+                    sb.Append(']');
+                    break;
+                case Str s:
+                    WriteString(s.Value, sb, style);
+                    break;
+                case Num n:
+                    sb.Append(RenderNumber(n.Value, style));
+                    break;
+                case Bool b:
+                    sb.Append(b.Value ? "true" : "false");
+                    break;
+                default:
+                    sb.Append("null");
+                    break;
+            }
+        }
+
+        private static void Whitespace(StringBuilder sb, Random style)
+        {
+            if (style.Next(6) == 0) sb.Append(" \t\n\r"[style.Next(4)]);
+        }
+
+        private static void WriteString(string value, StringBuilder sb, Random style)
+        {
+            sb.Append('"');
+            foreach (var rune in value.EnumerateRunes())
+            {
+                var v = rune.Value;
+                if (v == '"') sb.Append("\\\"");
+                else if (v == '\\') sb.Append("\\\\");
+                else if (v < 0x20)
+                {
+                    var shortForm = v switch { '\b' => "\\b", '\f' => "\\f", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t", _ => null };
+                    sb.Append(shortForm is not null && style.Next(2) == 0 ? shortForm : Escape(v, style));
+                }
+                else if (v == '/' && style.Next(2) == 0) sb.Append("\\/");
+                else if (style.Next(4) == 0)
+                {
+                    // Escape the whole rune; supplementary characters become an escaped surrogate pair.
+                    var units = rune.ToString();
+                    foreach (var unit in units) sb.Append(Escape(unit, style));
+                }
+                else sb.Append(rune.ToString());
+            }
+
+            sb.Append('"');
+        }
+
+        private static string Escape(int unit, Random style) =>
+            "\\u" + unit.ToString(style.Next(2) == 0 ? "x4" : "X4", CultureInfo.InvariantCulture);
+
+        public static List<(IReadOnlyList<object> Path, string Display)> LeafPaths(Node root)
+        {
+            var result = new List<(IReadOnlyList<object> Path, string Display)>();
+            Walk(root, [], JsonPath.Root);
+            return result;
+
+            void Walk(Node node, List<object> path, string display)
+            {
+                switch (node)
+                {
+                    case Obj o when o.Members.Count > 0:
+                        foreach (var (key, child) in o.Members) Walk(child, [.. path, key], JsonPath.Property(display, key));
+                        break;
+                    case Arr a when a.Items.Count > 0:
+                        for (var i = 0; i < a.Items.Count; i++) Walk(a.Items[i], [.. path, i], JsonPath.Index(display, i));
+                        break;
+                    case Obj or Arr:
+                        break; // empty containers are not scalar leaves
+                    default:
+                        result.Add((path, display));
+                        break;
+                }
+            }
+        }
+
+        public static Node ReplaceAt(Node node, IReadOnlyList<object> path, int at, Func<Node, Node> replace)
+        {
+            if (at == path.Count) return replace(node);
+            return (node, path[at]) switch
+            {
+                (Obj o, string key) => new Obj(o.Members
+                    .Select(m => string.Equals(m.Key, key, StringComparison.Ordinal) ? new(m.Key, ReplaceAt(m.Value, path, at + 1, replace)) : m)
+                    .ToList()),
+                (Arr a, int index) => new Arr(a.Items.Select((item, i) => i == index ? ReplaceAt(item, path, at + 1, replace) : item).ToList()),
+                _ => throw new InvalidOperationException("path does not match the tree"),
+            };
+        }
+
+        /// <summary>A scalar the engine is guaranteed to see as different from <paramref name="old"/>.</summary>
+        public static Node DifferentScalar(Node old, Random r) => (old, r.Next(3)) switch
+        {
+            (Str s, < 2) => new Str(s.Value + "\u00A7"),
+            (Num n, < 2) => new Num(FarFrom(n.Value)),
+            (Bool b, < 2) => new Bool(!b.Value),
+            (Str, _) => new Num(RandomNumber(r)),
+            (Null, _) => new Bool(r.Next(2) == 0),
+            _ => r.Next(2) == 0 ? new Null() : new Str(RandomString(r, 4)),
+        };
+
+        /// <summary>
+        /// 7 × 10^k with k above the leading digit of <paramref name="value"/> (and at least 1): differs from it by more
+        /// than 60, so no tolerance used here can absorb the change.
+        /// </summary>
+        private static NumberValue FarFrom(NumberValue value)
+        {
+            var top = value.Digits == "0" ? BigInteger.Zero : value.Exponent + value.Digits.Length - 1;
+            return new NumberValue(false, "7", BigInteger.Max(top + 1, BigInteger.One));
+        }
+
+        /// <summary>Applies <paramref name="count"/> single-leaf changes (containers without leaves are left as is).</summary>
+        public static Node MutateLeaves(Node node, Random r, int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var leaves = LeafPaths(node);
+                if (leaves.Count == 0) return node;
+                node = ReplaceAt(node, leaves[r.Next(leaves.Count)].Path, 0, old => DifferentScalar(old, r));
+            }
+
+            return node;
+        }
+
+        public static string[] Shuffle(string[] items, Random r)
+        {
+            var copy = (string[])items.Clone();
+            for (var i = copy.Length - 1; i > 0; i--)
+            {
+                var j = r.Next(i + 1);
+                (copy[i], copy[j]) = (copy[j], copy[i]);
+            }
+
+            return copy;
+        }
+    }
+}
