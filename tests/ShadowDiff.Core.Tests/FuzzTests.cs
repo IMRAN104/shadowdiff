@@ -296,3 +296,312 @@ public class FuzzTests
         }
     }
 
+    [Fact]
+    public void Pathological_strings_and_numbers_only_fail_in_documented_ways()
+    {
+        string[] values =
+        [
+            Quote(new string('a', 200_000)),
+            Quote(string.Concat(Enumerable.Repeat("\\u0000", 20_000))),
+            Quote(string.Concat(Enumerable.Repeat("\\uD83D\\uDE00", 10_000))),
+            Quote(string.Concat(Enumerable.Repeat("\U0001F600", 10_000))),
+            Quote("\\u0001\\u001F\\b\\f\\n\\r\\t\\\"\\\\\\/"),
+            Quote("\\uFEFF\\uFFFE\\uFFFF\\u2028\\u2029"),
+            Quote("e\\u0301\\u0301\\u0301\\u0301\\u0301"),
+            Quote("$.a['b'][0].*..[*]"),
+            "1e999999999999999999999",
+            "-1E-999999999999999999999",
+            "-0",
+            "0e-99999999999",
+            new string('9', 10_000),
+            "0." + new string('0', 5_000) + "1",
+            "1" + new string('0', 5_000) + ".0e-5000",
+            "123456789012345678901234567890.123456789e-30",
+        ];
+
+        var rulesList = new[]
+        {
+            DiffRules.Default,
+            ToleranceRules,
+            new DiffRules { NumericTolerance = 79_228_162_514_264_337_593_543_950_335m },
+            new DiffRules { MaxValueLength = 1, MaxDiffs = 1, MaxOutputBytes = 64 },
+        };
+
+        foreach (var a in values)
+        {
+            foreach (var b in values)
+            {
+                foreach (var rules in rulesList)
+                {
+                    foreach (var (p, s) in ValueOnlyDocs(a, b))
+                    {
+                        NoUnexpectedException(() => JsonDiffEngine.CompareJson(p, s, rules));
+                        NoUnexpectedException(() => JsonDiffEngine.Compare(JsonNode.Parse(p), JsonNode.Parse(s), rules), allowDepthExceeded: true);
+                    }
+
+                    NoUnexpectedException(() => JsonDiffEngine.CompareJson($"{{{Key(a)}:{a}}}", $"{{{Key(b)}:{b}}}", rules));
+                    NoUnexpectedException(() => JsonDiffEngine.CompareJson($"[{a},{b},{a}]", $"[{b},{a},{b}]", DiffRules.Create(orderInsensitiveArrayPaths: ["$"], redactedPaths: ["$[*]"])));
+                }
+            }
+        }
+
+        static string Quote(string inner) => "\"" + inner + "\"";
+        static string Key(string value) => value.StartsWith('"') ? value : "\"" + value + "\"";
+    }
+
+    [Fact]
+    public void Lone_surrogate_escapes_only_fail_in_documented_ways()
+    {
+        // RFC 8259 grammar allows any \uXXXX escape, including unpaired surrogates; a hostile backend can send them.
+        string[] values = ["\"\\uD800\"", "\"\\uDC00\"", "\"\\uDE00\\uD83D\"", "\"a\\uDBFFb\"", "\"\\uD83D\""];
+        foreach (var a in values)
+        {
+            foreach (var b in values)
+            {
+                foreach (var (p, s) in ValueOnlyDocs(a, b))
+                {
+                    NoUnexpectedException(() => JsonDiffEngine.CompareJson(p, s), input: $"{p} vs {s}");
+                }
+
+                NoUnexpectedException(() => JsonDiffEngine.CompareJson($"{{{a}:1}}", $"{{{b}:1}}"), input: $"keys {a} vs {b}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Random_documents_with_budgets_only_fail_in_documented_ways() =>
+        ForAll(Cases, seed: 5005, r =>
+        {
+            var a = Gen.Render(Gen.Document(r, depth: 5), new Random(r.Next()));
+            var b = Gen.Render(Gen.Document(r, depth: 5), new Random(r.Next()));
+            var rules = new DiffRules
+            {
+                MaxDepth = r.Next(1, 8),
+                MaxDiffs = r.Next(1, 5),
+                MaxValueLength = r.Next(1, 20),
+                MaxOutputBytes = r.Next(1, 400),
+                MaxTraversalSteps = r.Next(1, 200),
+                NumericTolerance = r.Next(2) * Tolerance,
+                OrderInsensitiveArrayPaths = PathPattern.ParseAll(["$", "$.*", "$[*]"]),
+            };
+            return (Input: $"{a}\n{b}", Check: () =>
+            {
+                var result = JsonDiffEngine.CompareJson(a, b, rules);
+                if (result.IsTruncated && result.Diffs[^1].Kind != DiffKind.ComparisonTruncated) return "truncated without marker";
+                try
+                {
+                    JsonDiffEngine.Compare(JsonNode.Parse(a), JsonNode.Parse(b), rules);
+                }
+                catch (JsonDiffDepthExceededException)
+                {
+                    // documented
+                }
+
+                return null;
+            });
+        });
+
+    // ---------------------------------------------------------------- 6. mutation sanity
+
+    [Fact]
+    public void Changing_one_scalar_leaf_gives_one_to_three_diffs_at_that_path() =>
+        ForAll(Cases, seed: 6006, r =>
+        {
+            Gen.Node doc;
+            List<(IReadOnlyList<object> Path, string Display)> leaves;
+            do
+            {
+                doc = Gen.Document(r, depth: 4);
+                leaves = Gen.LeafPaths(doc);
+            }
+            while (leaves.Count == 0); // a document of empty containers has no scalar to change
+            var (path, display) = leaves[r.Next(leaves.Count)];
+            var mutated = Gen.ReplaceAt(doc, path, 0, old => Gen.DifferentScalar(old, r));
+            var style = new Random(r.Next());
+            var before = Gen.Render(doc, style);
+            var after = Gen.Render(mutated, style);
+            return (Input: $"{before}\n{after}\npath {display}", Check: () =>
+            {
+                foreach (var rules in new[] { DiffRules.Default, ToleranceRules })
+                {
+                    foreach (var diffs in new[] { Diff(before, after, rules), Diff(after, before, rules) })
+                    {
+                        if (diffs.Count is < 1 or > 3) return $"expected 1..3 diffs, got {diffs.Count}: {Show(diffs)}";
+                        if (!diffs.Any(d => string.Equals(d.Path, display, StringComparison.Ordinal)))
+                        {
+                            return $"no diff at {display}: {Show(diffs)}";
+                        }
+                    }
+                }
+
+                return null;
+            });
+        });
+
+    // ---------------------------------------------------------------- helpers
+
+    private static IEnumerable<(string Primary, string Shadow)> ValueOnlyDocs(string x, string y)
+    {
+        yield return (x, y);
+        yield return ($"[{x}]", $"[{y}]");
+        yield return ($"{{\"v\":{x}}}", $"{{\"v\":{y}}}");
+    }
+
+    private static string Nested(int depth, string shape, string leaf)
+    {
+        var open = new StringBuilder();
+        var close = new StringBuilder();
+        for (var i = 0; i < depth; i++)
+        {
+            var asArray = shape == "array" || (shape == "mixed" && i % 2 == 0);
+            open.Append(asArray ? "[" : "{\"k\":");
+            close.Insert(0, asArray ? "]" : "}");
+        }
+
+        return open + leaf + close;
+    }
+
+    private static JsonNode NestedNode(int depth, string shape, int leaf)
+    {
+        JsonNode node = JsonValue.Create(leaf);
+        for (var i = depth - 1; i >= 0; i--)
+        {
+            var asArray = shape == "array" || (shape == "mixed" && i % 2 == 0);
+            node = asArray ? new JsonArray(node) : new JsonObject { ["k"] = node };
+        }
+
+        return node;
+    }
+
+    private static T? NoUnexpectedException<T>(Func<T> action, bool allowDepthExceeded = false, string? input = null)
+    {
+        try
+        {
+            return action();
+        }
+        catch (JsonDiffDepthExceededException) when (allowDepthExceeded)
+        {
+            return default;
+        }
+        catch (Exception ex) when (ex is not Xunit.Sdk.XunitException)
+        {
+            Assert.Fail($"Unexpected {ex.GetType().Name}{(input is null ? "" : $" for {input}")}: {ex.Message}");
+            return default;
+        }
+    }
+
+    private static string Show(IEnumerable<JsonDiff> diffs) =>
+        "[" + string.Join("; ", diffs.Select(d => $"{d.Path} {d.Kind} {Clip(d.PrimaryValue)} / {Clip(d.ShadowValue)}")) + "]";
+
+    private static string Clip(string? text) => text is null ? "null" : text.Length <= 60 ? text : text[..60] + "…";
+
+    /// <summary>
+    /// Runs <paramref name="count"/> cases seeded with <c>seed + i</c>. The generator returns the input description and
+    /// a check that returns <see langword="null"/> on success or a failure reason; exceptions count as failures.
+    /// </summary>
+    private static void ForAll(int count, int seed, Func<Random, (string Input, Func<string?> Check)> generate)
+    {
+        var failures = new List<(int Seed, string Input, string Reason)>();
+        for (var i = 0; i < count; i++)
+        {
+            var caseSeed = seed + i;
+            var (input, check) = generate(new Random(caseSeed));
+            string? reason;
+            try
+            {
+                reason = check();
+            }
+            catch (Exception ex)
+            {
+                reason = $"{ex.GetType().Name}: {ex.Message}";
+            }
+
+            if (reason is not null)
+            {
+                failures.Add((caseSeed, input, reason));
+            }
+        }
+
+        if (failures.Count > 0)
+        {
+            var smallest = failures.MinBy(f => f.Input.Length);
+            Assert.Fail(
+                $"{failures.Count}/{count} cases failed. Smallest (seed {smallest.Seed}):\n{smallest.Input}\n{smallest.Reason}");
+        }
+    }
+
+    /// <summary>Random JSON generation over a small tree model, so leaves can be addressed and mutated by path.</summary>
+    private static class Gen
+    {
+        internal abstract record Node;
+
+        internal sealed record Obj(IReadOnlyList<KeyValuePair<string, Node>> Members) : Node;
+
+        internal sealed record Arr(IReadOnlyList<Node> Items) : Node;
+
+        internal sealed record Str(string Value) : Node;
+
+        /// <summary>A number as (sign, significand digits, exponent); rendered in a random but equal spelling.</summary>
+        internal sealed record Num(NumberValue Value) : Node;
+
+        internal sealed record Bool(bool Value) : Node;
+
+        internal sealed record Null : Node;
+
+        internal readonly record struct NumberValue(bool Negative, string Digits, BigInteger Exponent);
+
+        private const string Specials = "é中ß\u0301\u2028\u2029\uFEFF\uFFFD\uFFFF\u00A0";
+
+        private static readonly string[] SmallKeys = ["a", "b", "c"];
+
+        private static readonly string[] PoolStrings = ["", "a", "A", "é", "\U0001F600", "\n", "1"];
+
+        public static Node Document(Random r, int depth)
+        {
+            if (depth == 0 || r.Next(4) == 0)
+            {
+                return Scalar(r, smallPool: false);
+            }
+
+            var count = r.Next(0, 5);
+            if (r.Next(2) == 0)
+            {
+                return new Arr(Enumerable.Range(0, count).Select(_ => Document(r, depth - 1)).ToList());
+            }
+
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            var members = new List<KeyValuePair<string, Node>>();
+            for (var i = 0; i < count; i++)
+            {
+                var key = r.Next(3) == 0 ? RandomString(r, 6) : "k" + r.Next(10).ToString(CultureInfo.InvariantCulture);
+                if (keys.Add(key))
+                {
+                    members.Add(new(key, Document(r, depth - 1)));
+                }
+            }
+
+            return new Obj(members);
+        }
+
+        public static Node SmallContainer(Random r)
+        {
+            // Few distinct keys and values, so near-equal elements are common.
+            if (r.Next(3) == 0)
+            {
+                return new Arr(Enumerable.Range(0, r.Next(0, 3)).Select(_ => Scalar(r, smallPool: true)).ToList());
+            }
+
+            var members = SmallKeys.Where(_ => r.Next(3) != 0)
+                .Select(k => new KeyValuePair<string, Node>(k, r.Next(5) == 0 ? SmallContainer(r) : Scalar(r, smallPool: true)))
+                .ToList();
+            return new Obj(members);
+        }
+
+        public static Node Scalar(Random r, bool smallPool) => r.Next(10) switch
+        {
+            < 4 => new Num(smallPool ? new NumberValue(false, r.Next(1, 4).ToString(CultureInfo.InvariantCulture), 0) : RandomNumber(r)),
+            < 7 => new Str(smallPool ? PoolStrings[r.Next(PoolStrings.Length)] : RandomString(r, 12)),
+            < 9 => new Bool(r.Next(2) == 0),
+            _ => new Null(),
+        };
+
