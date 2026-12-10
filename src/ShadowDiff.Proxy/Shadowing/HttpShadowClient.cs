@@ -1,0 +1,167 @@
+using System.Net.Http.Headers;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using ShadowDiff.Proxy.Options;
+using ShadowDiff.Proxy.Queueing;
+
+namespace ShadowDiff.Proxy.Shadowing;
+
+/// <summary>
+/// <see cref="IShadowClient"/> over the named <see cref="HttpClient"/> <see cref="ClientName"/>
+/// (handler configured at registration; redirects are not followed so status codes compare like-for-like with
+/// what YARP returned).
+/// </summary>
+/// <remarks>
+/// Each call runs under one deadline of <see cref="ShadowDiffOptions.ShadowTimeout"/> covering the send, the
+/// response headers and every body read. The named client has no timeout of its own (its
+/// <see cref="HttpClient.Timeout"/> is set to <see cref="Timeout.InfiniteTimeSpan"/> at registration): the
+/// per-call linked deadline is the only timer. Expiry surfaces as <see cref="TimeoutException"/>; cancellation
+/// of the caller's token (host shutdown) propagates as <see cref="OperationCanceledException"/>.
+/// </remarks>
+public sealed partial class HttpShadowClient : IShadowClient
+{
+    public const string ClientName = "shadow";
+
+    private readonly IHttpClientFactory _factory;
+    private readonly string _baseUrl;
+    private readonly int _maxBodyBytes;
+    private readonly TimeSpan _timeout;
+    private readonly ILogger<HttpShadowClient> _logger;
+
+    /// <summary>Compatibility constructor (no logging): kept so existing two-argument callers and binaries keep working.</summary>
+    public HttpShadowClient(IHttpClientFactory factory, IOptions<ShadowDiffOptions> options)
+        : this(factory, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<HttpShadowClient>.Instance)
+    {
+    }
+
+    public HttpShadowClient(IHttpClientFactory factory, IOptions<ShadowDiffOptions> options, ILogger<HttpShadowClient> logger)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(logger);
+        _factory = factory;
+        _baseUrl = options.Value.ShadowBaseUrl.TrimEnd('/');
+        _maxBodyBytes = options.Value.MaxBodyBytes;
+        _timeout = options.Value.ShadowTimeout;
+        _logger = logger;
+    }
+
+    public async Task<ShadowResponse> SendAsync(ShadowJob job, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_timeout);
+        try
+        {
+            return await SendCoreAsync(job, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Shadow exchange did not complete within ShadowTimeout {_timeout}.", ex);
+        }
+        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested && ex.CancellationToken != cancellationToken)
+        {
+            // Re-tie to the caller's token so shutdown is recognisable upstream.
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
+    }
+
+    private async Task<ShadowResponse> SendCoreAsync(ShadowJob job, CancellationToken cancellationToken)
+    {
+
+        // Concatenate rather than resolve, so a base path on ShadowBaseUrl is preserved.
+        using var request = new HttpRequestMessage(new HttpMethod(job.Method), new Uri(_baseUrl + job.PathAndQuery, UriKind.Absolute));
+        if (!job.RequestBody.IsEmpty)
+        {
+            request.Content = new ReadOnlyMemoryContent(job.RequestBody);
+        }
+
+        foreach (var (name, value) in job.Headers)
+        {
+            if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+            {
+                if (request.Content is not null && MediaTypeHeaderValue.TryParse(value, out var mediaType))
+                {
+                    request.Content.Headers.ContentType = mediaType;
+                }
+            }
+            else
+            {
+                request.Headers.TryAddWithoutValidation(name, value);
+            }
+        }
+
+        var client = _factory.CreateClient(ClientName);
+        using var response = await client
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+
+        var contentType = response.Content.Headers.ContentType?.ToString();
+        var contentEncoding = response.Content.Headers.ContentEncoding.Count > 0
+            ? string.Join(", ", response.Content.Headers.ContentEncoding)
+            : null;
+
+        // A HEAD response advertises the GET body's length but transfers no body, and neither do
+        // 204/304 responses whatever Content-Length they declare, so the shortcut does not apply.
+        var transfersBody = request.Method != HttpMethod.Head
+            && response.StatusCode is not (System.Net.HttpStatusCode.NoContent or System.Net.HttpStatusCode.NotModified);
+        if (transfersBody && response.Content.Headers.ContentLength > _maxBodyBytes)
+        {
+            return new ShadowResponse((int)response.StatusCode, contentType, contentEncoding, ReadOnlyMemory<byte>.Empty, BodyTooLarge: true);
+        }
+
+        try
+        {
+            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using (stream.ConfigureAwait(false))
+            {
+                var (body, tooLarge) = await ReadCappedAsync(stream, _maxBodyBytes, cancellationToken).ConfigureAwait(false);
+                return new ShadowResponse((int)response.StatusCode, contentType, contentEncoding, body, tooLarge);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Attribution follows the token, not the exception type: if the linked deadline or
+            // the caller fired during the read, an aborted read can surface as a plain
+            // IOException — that is still the timeout/shutdown outcome, so rethrow as a
+            // cancellation for SendAsync's filters to attribute. Only a read failure with no
+            // cancellation behind it is a BodyReadFailed response.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+            }
+
+            // The headers already arrived, so the status is a real observation: keep it and
+            // flag the body as unreadable instead of discarding the whole response. Log the
+            // failure here: the response carries no exception, so this is the only place the
+            // reason survives (the worker counts the outcome but cannot see the cause).
+            LogBodyReadFailed(_logger, job.Method, job.Path, (int)response.StatusCode, ex);
+            return new ShadowResponse(
+                (int)response.StatusCode, contentType, contentEncoding, ReadOnlyMemory<byte>.Empty,
+                BodyTooLarge: false, BodyReadFailed: true);
+        }
+    }
+
+    private static async Task<(ReadOnlyMemory<byte> Body, bool TooLarge)> ReadCappedAsync(
+        Stream stream, int limit, CancellationToken cancellationToken)
+    {
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + read > limit)
+            {
+                return (ReadOnlyMemory<byte>.Empty, true);
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return (buffer.ToArray(), false);
+    }
+
+    [LoggerMessage(EventId = 20, Level = LogLevel.Warning,
+        Message = "Shadow response body could not be read for {Method} {Path}; the received status {StatusCode} is retained and the job is flagged BodyReadFailed.")]
+    private static partial void LogBodyReadFailed(ILogger logger, string method, string path, int statusCode, Exception exception);
+}
