@@ -208,3 +208,208 @@ public class ShadowWorkerTests
         Assert.Null(diff.ExampleShadow);
     }
 
+    [Fact]
+    public async Task Throwing_client_is_counted_as_failed_and_does_not_throw()
+    {
+        var worker = CreateWorker(new ThrowingShadowClient());
+
+        await worker.ProcessAsync(TestJobs.Get(), CancellationToken.None);
+
+        Assert.Equal(1, _metrics.Snapshot().Failed);
+        Assert.Equal(0, _metrics.Snapshot().Completed);
+    }
+
+    [Fact]
+    public async Task Failure_log_names_the_path_but_never_the_query_string()
+    {
+        // Query strings carry credentials (api keys, signed tokens). The worker's failure
+        // log binds the path only: the raw query must never reach a log message.
+        var logger = new MessageCapturingLogger();
+        var worker = new ShadowWorker(
+            _queue, new ThrowingShadowClient(), _store, _metrics,
+            DiffRules.Default, _time, logger);
+        var job = TestJobs.Get() with { QueryString = "?api_key=SECRET-KEY-123" };
+
+        await worker.ProcessAsync(job, CancellationToken.None);
+
+        Assert.Equal(1, _metrics.Snapshot().Failed);
+        var message = Assert.Single(logger.Messages);
+        Assert.Contains("/orders/1", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET-KEY-123", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("api_key", message, StringComparison.Ordinal);
+    }
+
+    private sealed class MessageCapturingLogger : ILogger<ShadowWorker>
+    {
+        public List<string> Messages { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Messages.Add(formatter(state, exception));
+    }
+
+    [Fact]
+    public async Task Running_worker_survives_a_failing_job_and_processes_the_next()
+    {
+        var calls = 0;
+        var client = new FakeShadowClient(_ => Interlocked.Increment(ref calls) == 1
+            ? throw new HttpRequestException("shadow down")
+            : TestJobs.Json("""{"id":1}"""));
+        using var worker = CreateWorker(client);
+
+        await worker.StartAsync(CancellationToken.None);
+        _queue.TryEnqueue(TestJobs.Get("/orders/1"));
+        _queue.TryEnqueue(TestJobs.Get("/orders/2"));
+        await WaitUntil(() => _metrics.Snapshot() is { Failed: 1, Completed: 1 });
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.Equal(2, client.Received.Count);
+        Assert.Equal(0, _queue.Count);
+    }
+
+    [Fact]
+    public async Task Timed_out_shadow_job_is_counted_failed_and_the_next_job_is_recorded()
+    {
+        var calls = 0;
+        var client = new FakeShadowClient(_ => Interlocked.Increment(ref calls) == 1
+            ? throw new TimeoutException("Shadow exchange exceeded ShadowTimeout 00:00:00.2.")
+            : TestJobs.Json("""{"id":2}"""));
+        using var worker = CreateWorker(client);
+
+        await worker.StartAsync(CancellationToken.None);
+        _queue.TryEnqueue(TestJobs.Get("/orders/1"));
+        _queue.TryEnqueue(TestJobs.Get("/orders/2", """{"id":2}"""));
+        await WaitUntil(() => _metrics.Snapshot() is { Failed: 1, Completed: 1 });
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.Equal(2, client.Received.Count);
+        var endpoint = Assert.Single(_store.GetSnapshot().Endpoints);
+        Assert.Equal(1, endpoint.Compared);
+        Assert.Empty(endpoint.Diffs);
+    }
+
+    [Fact]
+    public async Task Worker_stops_promptly_when_cancelled_while_idle()
+    {
+        using var worker = CreateWorker(new FakeShadowClient(_ => TestJobs.Json("{}")));
+
+        await worker.StartAsync(CancellationToken.None);
+        await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task Cancellation_during_a_shadow_call_propagates_instead_of_counting_failure()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var worker = CreateWorker(new CancellationAwareClient());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.ProcessAsync(TestJobs.Get(), cts.Token));
+        Assert.Equal(0, _metrics.Snapshot().Failed);
+    }
+
+    private static (ShadowJob Job, FakeShadowClient Client) BodyCase(string bodyCase, int primaryStatus, int shadowStatus) =>
+        bodyCase switch
+        {
+            "shadow-oversize" => (
+                TestJobs.Get(status: primaryStatus),
+                new FakeShadowClient(_ => new ShadowResponse(
+                    shadowStatus, "application/json", null, ReadOnlyMemory<byte>.Empty, BodyTooLarge: true))),
+            "primary-not-json" => (
+                TestJobs.StatusOnly(PrimaryBodyState.NotJson, primaryStatus),
+                new FakeShadowClient(_ => TestJobs.Json("""{"id":1}""", shadowStatus))),
+            "primary-too-large" => (
+                TestJobs.StatusOnly(PrimaryBodyState.TooLarge, primaryStatus),
+                new FakeShadowClient(_ => TestJobs.Json("""{"id":1}""", shadowStatus))),
+            _ => throw new ArgumentOutOfRangeException(nameof(bodyCase), bodyCase, null),
+        };
+
+    [Fact]
+    public async Task Status_mismatch_is_recorded_when_the_shadow_body_read_failed()
+    {
+        var client = new FakeShadowClient(_ => TestJobs.Json("", 500) with { BodyReadFailed = true });
+        var worker = CreateWorker(client);
+
+        await worker.ProcessAsync(TestJobs.Get(), CancellationToken.None);
+
+        var counters = _metrics.Snapshot();
+        Assert.Equal(0, counters.Failed);
+        Assert.Equal(1, counters.Completed);
+        Assert.Equal(1, counters.TotalDiffs);
+        var endpoint = Assert.Single(_store.GetSnapshot().Endpoints);
+        Assert.Contains(endpoint.Diffs, d => d.Path == "$" && d.Kind == DiffKind.ValueMismatch
+            && d.ExamplePrimary == "HTTP 200" && d.ExampleShadow == "HTTP 500");
+    }
+
+    [Fact]
+    public async Task Equal_status_with_a_failed_shadow_body_read_counts_failed_and_records_nothing()
+    {
+        var client = new FakeShadowClient(_ => TestJobs.Json("") with { BodyReadFailed = true });
+        var worker = CreateWorker(client);
+
+        await worker.ProcessAsync(TestJobs.Get(), CancellationToken.None);
+
+        var counters = _metrics.Snapshot();
+        Assert.Equal(1, counters.Failed);
+        Assert.Equal(0, counters.Completed);
+        Assert.Empty(_store.GetSnapshot().Endpoints);
+    }
+
+    [Fact]
+    public async Task NotJson_status_only_job_with_a_failed_shadow_body_read_counts_the_skip_not_a_failure()
+    {
+        var client = new FakeShadowClient(_ => TestJobs.Json("") with { BodyReadFailed = true });
+        var worker = CreateWorker(client);
+
+        await worker.ProcessAsync(TestJobs.StatusOnly(PrimaryBodyState.NotJson), CancellationToken.None);
+
+        var counters = _metrics.Snapshot();
+        Assert.Equal(1, counters.SkippedNonJson);
+        Assert.Equal(0, counters.Failed);
+    }
+
+    [Fact]
+    public async Task TooLarge_status_only_job_with_a_failed_shadow_body_read_counts_the_skip_not_a_failure()
+    {
+        var client = new FakeShadowClient(_ => TestJobs.Json("") with { BodyReadFailed = true });
+        var worker = CreateWorker(client);
+
+        await worker.ProcessAsync(TestJobs.StatusOnly(PrimaryBodyState.TooLarge), CancellationToken.None);
+
+        var counters = _metrics.Snapshot();
+        Assert.Equal(1, counters.SkippedOversize);
+        Assert.Equal(0, counters.Failed);
+    }
+
+    private ShadowWorker CreateWorker(IShadowClient client, DiffRules? rules = null) =>
+        new(_queue, client, _store, _metrics, rules ?? DiffRules.Default, _time, NullLogger<ShadowWorker>.Instance);
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Condition not met within 10 s.");
+            await Task.Delay(10);
+        }
+    }
+
+    private sealed class ThrowingShadowClient : IShadowClient
+    {
+        public Task<ShadowResponse> SendAsync(ShadowJob job, CancellationToken cancellationToken) =>
+            throw new TaskCanceledException("Simulated HttpClient timeout.");
+    }
+
+    private sealed class CancellationAwareClient : IShadowClient
+    {
+        public async Task<ShadowResponse> SendAsync(ShadowJob job, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
+    }
+}
