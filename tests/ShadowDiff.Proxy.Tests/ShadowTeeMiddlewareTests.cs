@@ -297,3 +297,304 @@ public class ShadowTeeMiddlewareTests
             await WriteJson(ctx, "{}");
         });
 
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal("""{"q":"guarded"}""", seen);
+        Assert.True(queue.Reader.TryRead(out var job));
+        Assert.Equal(payload, job!.RequestBody.ToArray());
+    }
+
+    [Fact]
+    public async Task Request_capture_never_issues_a_read_larger_than_64_KiB_regardless_of_the_cap()
+    {
+        // Astra Major 6, target 2: bounded incremental capture; no MaxBodyBytes-sized read for an unknown length.
+        const int cap = 8 * 1024 * 1024;
+        var queue = new ShadowQueue(10, _metrics);
+        var payload = RandomBytes(100 * 1024, seed: 1);
+        var context = NewChunkedContext("GET", "/search", out var recording, payload);
+        var forwarded = new MemoryStream();
+        var middleware = Create(queue, async ctx =>
+        {
+            await ctx.Request.Body.CopyToAsync(forwarded); // default copy buffer is 80 KiB
+            await WriteJson(ctx, "{}");
+        }, maxBodyBytes: cap);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.InRange(recording.LargestReadRequest, 1, 64 * 1024);
+        Assert.Equal(payload, forwarded.ToArray());
+        Assert.True(queue.Reader.TryRead(out var job));
+        Assert.Equal(payload, job!.RequestBody.ToArray());
+    }
+
+    [Fact]
+    public async Task Tiny_unknown_length_request_body_does_not_allocate_the_cap()
+    {
+        // Astra Major 6, target 2: the capture buffer starts at <= 16 KiB, not MaxBodyBytes + 1.
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewChunkedContext("GET", "/search", out _, "q=1"u8.ToArray());
+        var middleware = Create(queue, async ctx =>
+        {
+            await new StreamReader(ctx.Request.Body).ReadToEndAsync();
+            await WriteJson(ctx, "{}");
+        }, maxBodyBytes: 8 * 1024 * 1024);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.True(queue.Reader.TryRead(out var job));
+        Assert.Equal("q=1", Encoding.UTF8.GetString(job!.RequestBody.Span));
+        Assert.InRange(BackingArrayLength(job.RequestBody), 0, 16 * 1024);
+    }
+
+    [Fact]
+    public async Task Request_capture_buffer_never_exceeds_MaxBodyBytes()
+    {
+        // Astra Major 6, target 2: a body of exactly the cap is captured without holding more than the cap.
+        const int cap = 100_000;
+        var queue = new ShadowQueue(10, _metrics);
+        var payload = RandomBytes(cap, seed: 2);
+        var context = NewChunkedContext("GET", "/search", out _, payload);
+        var forwarded = new MemoryStream();
+        var middleware = Create(queue, async ctx =>
+        {
+            await ctx.Request.Body.CopyToAsync(forwarded, 4096);
+            await WriteJson(ctx, "{}");
+        }, maxBodyBytes: cap);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(payload, forwarded.ToArray());
+        Assert.True(queue.Reader.TryRead(out var job));
+        Assert.Equal(payload, job!.RequestBody.ToArray());
+        Assert.InRange(BackingArrayLength(job.RequestBody), cap, cap);
+    }
+
+    [Fact]
+    public async Task Request_body_is_forwarded_byte_identical_and_complete_capture_enqueues_the_exact_body()
+    {
+        // Astra Major 6, target 4: pass-through forwarding is byte-identical across uneven read sizes.
+        var queue = new ShadowQueue(10, _metrics);
+        var payload = RandomBytes(300 * 1024 + 17, seed: 3);
+        var context = NewChunkedContext("GET", "/search", out _, payload);
+        var forwarded = new MemoryStream();
+        var middleware = Create(queue, async ctx =>
+        {
+            int[] sizes = [1, 7, 4096, 70_000, 333];
+            var i = 0;
+            int read;
+            do
+            {
+                var buffer = new byte[sizes[i++ % sizes.Length]];
+                read = await ctx.Request.Body.ReadAsync(buffer);
+                forwarded.Write(buffer, 0, read);
+            }
+            while (read > 0);
+
+            await WriteJson(ctx, "{}");
+        }, maxBodyBytes: 1024 * 1024);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(payload, forwarded.ToArray());
+        Assert.True(queue.Reader.TryRead(out var job));
+        Assert.Equal(payload, job!.RequestBody.ToArray());
+        Assert.Equal(1, _metrics.Snapshot().ShadowJobsEnqueued);
+    }
+
+    [Fact]
+    public async Task Unknown_length_request_body_over_the_cap_is_forwarded_intact_with_no_job_and_counted_oversize()
+    {
+        // Astra Major 6, target 4: overflow discovered mid-stream keeps today's outcome.
+        var queue = new ShadowQueue(10, _metrics);
+        var payload = RandomBytes(500, seed: 4);
+        var context = NewChunkedContext("GET", "/search", out _, payload);
+        var forwarded = new MemoryStream();
+        var middleware = Create(queue, async ctx =>
+        {
+            await ctx.Request.Body.CopyToAsync(forwarded, 64);
+            await WriteJson(ctx, "{}");
+        }, maxBodyBytes: 100);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(payload, forwarded.ToArray());
+        Assert.Equal(OrderJsonless, ResponseText(context));
+        Assert.Equal(0, queue.Count);
+        var counters = _metrics.Snapshot();
+        Assert.Equal(1, counters.SkippedOversize);
+        Assert.Equal(0, counters.ShadowJobsEnqueued);
+    }
+
+    [Fact]
+    public async Task Incompletely_read_request_body_produces_no_job()
+    {
+        // Astra Major 6, target 4: without EOF the capture is not the exact body, so nothing is shadowed.
+        var queue = new ShadowQueue(10, _metrics);
+        var payload = RandomBytes(1000, seed: 5);
+        var context = NewChunkedContext("GET", "/search", out _, payload);
+        var middleware = Create(queue, async ctx =>
+        {
+            var partial = new byte[10];
+            _ = await ctx.Request.Body.ReadAsync(partial);
+            await WriteJson(ctx, "{}");
+        });
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(0, queue.Count);
+        Assert.Equal(0, _metrics.Snapshot().ShadowJobsEnqueued);
+    }
+
+    [Fact]
+    public async Task Request_body_ending_before_its_declared_length_produces_no_job()
+    {
+        // F5: end-of-stream before the declared Content-Length is an incomplete capture,
+        // not a complete short body — the declared length is the completion contract.
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/search", requestBody: new string('x', 40));
+        context.Request.ContentLength = 100; // the stream ends 60 bytes before the declared length
+        var middleware = Create(queue, async ctx =>
+        {
+            await ctx.Request.Body.CopyToAsync(Stream.Null);
+            await WriteJson(ctx, "{}");
+        });
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(0, queue.Count);
+        Assert.Equal(0, _metrics.Snapshot().ShadowJobsEnqueued);
+    }
+
+    private const string OrderJsonless = "{}";
+
+    private static byte[] RandomBytes(int length, int seed)
+    {
+        var bytes = new byte[length];
+        new Random(seed).NextBytes(bytes);
+        return bytes;
+    }
+
+    private static int BackingArrayLength(ReadOnlyMemory<byte> memory) =>
+        System.Runtime.InteropServices.MemoryMarshal.TryGetArray(memory, out var segment)
+            ? segment.Array!.Length
+            : memory.Length;
+
+    private static DefaultHttpContext NewChunkedContext(string method, string path, out RecordingStream recording, byte[] body)
+    {
+        var context = NewContext(method, path);
+        recording = new RecordingStream(new MemoryStream(body));
+        context.Request.Body = recording;
+        context.Request.ContentLength = null;
+        context.Request.Headers.TransferEncoding = "chunked";
+        return context;
+    }
+
+    /// <summary>Throws if read before <c>allowed</c> returns true (i.e. before downstream runs).</summary>
+    private sealed class GuardStream(Stream inner, Func<bool> allowed) : RecordingStream(inner)
+    {
+        protected override void OnRead(int count)
+        {
+            if (!allowed())
+            {
+                throw new InvalidOperationException("Request body was read before the downstream pipeline was invoked.");
+            }
+
+            base.OnRead(count);
+        }
+    }
+
+    /// <summary>Non-seekable read-only stream that records the largest read request.</summary>
+    private class RecordingStream(Stream inner) : Stream
+    {
+        public int LargestReadRequest { get; private set; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        protected virtual void OnRead(int count) => LargestReadRequest = Math.Max(LargestReadRequest, count);
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            OnRead(count);
+            return inner.Read(buffer, offset, count);
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            OnRead(buffer.Length);
+            return inner.Read(buffer);
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            OnRead(count);
+            return inner.ReadAsync(buffer, offset, count, cancellationToken);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            OnRead(buffer.Length);
+            return inner.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private ShadowTeeMiddleware Create(ShadowQueue queue, RequestDelegate next, int maxBodyBytes = 1024, List<string>? methods = null, string? diagnosticsKey = null) =>
+        new(
+            next,
+            queue,
+            _metrics,
+            MsOptions.Create(new ShadowDiffOptions
+            {
+                ShadowBaseUrl = "http://shadow",
+                MaxBodyBytes = maxBodyBytes,
+                ShadowedMethods = methods ?? [],
+                DiagnosticsKey = diagnosticsKey,
+            }),
+            _time,
+            NullLogger<ShadowTeeMiddleware>.Instance);
+
+    private static DefaultHttpContext NewContext(string method, string path, string query = "", string? requestBody = null)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = method;
+        context.Request.Path = path;
+        context.Request.QueryString = new QueryString(query.Length == 0 ? null : query);
+        if (requestBody is not null)
+        {
+            var bytes = Encoding.UTF8.GetBytes(requestBody);
+            context.Request.Body = new MemoryStream(bytes);
+            context.Request.ContentLength = bytes.Length;
+        }
+
+        context.Response.Body = new MemoryStream();
+        return context;
+    }
+
+    private static async Task WriteJson(HttpContext context, string json, int status = 200)
+    {
+        context.Response.StatusCode = status;
+        context.Response.ContentType = "application/json";
+        await context.Response.Body.WriteAsync(Encoding.UTF8.GetBytes(json));
+    }
+
+    private static string ResponseText(HttpContext context) =>
+        Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray());
+}
