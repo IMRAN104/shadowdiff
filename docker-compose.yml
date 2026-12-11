@@ -1,0 +1,66 @@
+# ShadowDiff demo: client -> proxy (8080) -> legacy (8081), GETs mirrored to rewrite (8082).
+#   docker compose up --build
+#   ./scripts/demo.sh
+#   open http://localhost:8080/shadowdiff (Basic auth: any user name, password "demo-diagnostics-key")
+# All published ports are bound to loopback only: the demo is a local tool, and the diagnostics
+# routes expose captured response data, so nothing here is reachable from other machines.
+
+# The runtime images have no curl, so the health checks speak HTTP over bash's /dev/tcp.
+x-healthcheck: &healthcheck
+  interval: 5s
+  timeout: 3s
+  retries: 10
+  start_period: 10s
+
+services:
+  legacy:
+    build:
+      context: .
+      dockerfile: demo/LegacyApi/Dockerfile
+    environment:
+      ASPNETCORE_HTTP_PORTS: "8081"
+    ports:
+      - "127.0.0.1:8081:8081"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+
+  rewrite:
+    build:
+      context: .
+      dockerfile: demo/RewriteApi/Dockerfile
+    environment:
+      ASPNETCORE_HTTP_PORTS: "8082"
+    ports:
+      - "127.0.0.1:8082:8082"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8082 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+
+  proxy:
+    build:
+      context: .
+      dockerfile: src/ShadowDiff.Proxy/Dockerfile
+    environment:
+      ASPNETCORE_HTTP_PORTS: "8080"
+      # Primary upstream (YARP cluster "legacy", destination "d1") and shadow upstream, by service DNS name.
+      ReverseProxy__Clusters__legacy__Destinations__d1__Address: "http://legacy:8081/"
+      ShadowDiff__ShadowBaseUrl: "http://rewrite:8082/"
+      # Diagnostics routes (/shadowdiff, /shadowdiff/stats) require this key as the Basic password.
+      ShadowDiff__DiagnosticsKey: "demo-diagnostics-key"
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      legacy:
+        condition: service_healthy
+      # Only "started", not "healthy": the shadow is the service under test, so a rewrite that is slow or
+      # failing at cold start must not keep the primary path down. Shadow calls fail and are counted until
+      # it is ready. (UNVERIFIED end-to-end: no Docker in the build VM.)
+      rewrite:
+        condition: service_started
+    healthcheck:
+      <<: *healthcheck
+      # /health would be proxied to legacy; /shadowdiff/stats is served by the proxy itself.
+      # The credential is derived from the container's configured key ($$ escapes Compose
+      # interpolation), so rotating ShadowDiff__DiagnosticsKey above does not break health.
+      test: ["CMD", "bash", "-c", "AUTH=$(printf 'ops:%s' \"$$ShadowDiff__DiagnosticsKey\" | base64 | tr -d '\\n') && exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /shadowdiff/stats HTTP/1.0\\r\\nAuthorization: Basic %s\\r\\n\\r\\n' \"$$AUTH\" >&3 && head -n1 <&3 | grep -q ' 200 '"]
