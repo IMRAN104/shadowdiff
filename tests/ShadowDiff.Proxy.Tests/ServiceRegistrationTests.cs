@@ -1,0 +1,61 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using ShadowDiff.Core.Diffing;
+using ShadowDiff.Proxy.Shadowing;
+using ShadowDiff.Proxy.Storage;
+
+namespace ShadowDiff.Proxy.Tests;
+
+public class ServiceRegistrationTests
+{
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("false", false)]
+    [InlineData("true", true)]
+    public void Registered_store_retains_examples_only_when_configured(string? retainExamples, bool expected)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ShadowDiff:ShadowBaseUrl"] = "http://localhost:8082/",
+                ["ShadowDiff:RetainExamples"] = retainExamples,
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddShadowDiff(configuration);
+        using var provider = services.BuildServiceProvider();
+        var store = provider.GetRequiredService<IDiffStore>();
+
+        store.Record("GET", "/users/1", [new JsonDiff("$.email", DiffKind.ValueMismatch, "\"alice@example.com\"", "\"b\"")], TestJobs.Epoch);
+
+        var snapshot = store.GetSnapshot();
+        Assert.Equal(expected, snapshot.ExamplesRetained);
+        var diff = Assert.Single(Assert.Single(snapshot.Endpoints).Diffs);
+        Assert.Equal(expected ? "\"alice@example.com\"" : null, diff.ExamplePrimary);
+    }
+
+    [Fact]
+    public void Shadow_http_client_has_no_timeout_of_its_own()
+    {
+        // F6: HttpShadowClient arms a per-job linked deadline for ShadowTimeout. A second
+        // timer (HttpClient.Timeout set to the same duration) races it, and if the
+        // HttpClient timer wins, a raw TaskCanceledException escapes SendAsync's filters
+        // instead of TimeoutException. The named client must therefore have no timeout of
+        // its own — the linked deadline is the only timer.
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ShadowDiff:ShadowBaseUrl"] = "http://localhost:8082/",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddShadowDiff(configuration);
+        using var provider = services.BuildServiceProvider();
+
+        var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(HttpShadowClient.ClientName);
+
+        Assert.Equal(Timeout.InfiniteTimeSpan, client.Timeout);
+    }
+}
