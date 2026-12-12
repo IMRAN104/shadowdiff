@@ -62,7 +62,7 @@ public sealed partial class ShadowTeeMiddleware
         ArgumentNullException.ThrowIfNull(context);
         var request = context.Request;
 
-        if (DiagnosticsAuthorization.IsAuthorized(request, _diagnosticsKey))
+        if (DiagnosticsAuthorization.ContainsCredential(request, _diagnosticsKey))
         {
             // The diagnostics credential is not an upstream credential. A browser that answered the
             // dashboard's Basic challenge may attach it to ordinary requests or unmatched /shadowdiff/*

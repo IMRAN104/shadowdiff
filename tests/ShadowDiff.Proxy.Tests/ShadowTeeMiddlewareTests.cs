@@ -1,7 +1,9 @@
 using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Extensions.Time.Testing;
+using Microsoft.Net.Http.Headers;
 using ShadowDiff.Proxy.Capture;
 using ShadowDiff.Proxy.Options;
 using ShadowDiff.Proxy.Queueing;
@@ -338,6 +340,64 @@ public class ShadowTeeMiddlewareTests
         await middleware.InvokeAsync(context);
 
         Assert.Equal(header, seenByNext);
+    }
+
+    [Fact]
+    public async Task Multi_value_authorization_header_containing_diagnostics_key_is_stripped_before_forwarding()
+    {
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/orders/7");
+        var diag = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("ops:test-diagnostics-key"));
+        context.Request.Headers.Authorization = new StringValues(["Bearer upstream-token", diag]);
+        var hasAuthHeader = true;
+        var middleware = Create(queue, ctx =>
+        {
+            hasAuthHeader = ctx.Request.Headers.ContainsKey(HeaderNames.Authorization);
+            return WriteJson(ctx, OrderJson);
+        }, diagnosticsKey: "test-diagnostics-key");
+
+        await middleware.InvokeAsync(context);
+
+        Assert.False(hasAuthHeader);
+    }
+
+    [Fact]
+    public async Task Comma_joined_authorization_header_containing_diagnostics_key_is_stripped_before_forwarding()
+    {
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/orders/7");
+        var diag = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("ops:test-diagnostics-key"));
+        context.Request.Headers.Authorization = $"Bearer upstream-token, {diag}";
+        var hasAuthHeader = true;
+        var middleware = Create(queue, ctx =>
+        {
+            hasAuthHeader = ctx.Request.Headers.ContainsKey(HeaderNames.Authorization);
+            return WriteJson(ctx, OrderJson);
+        }, diagnosticsKey: "test-diagnostics-key");
+
+        await middleware.InvokeAsync(context);
+
+        Assert.False(hasAuthHeader);
+    }
+
+    [Fact]
+    public async Task Multi_value_authorization_headers_without_diagnostics_key_are_forwarded_untouched()
+    {
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/orders/7");
+        var otherBasic = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("alice:her-real-password"));
+        var expected = new StringValues(["Bearer upstream-token", otherBasic]);
+        context.Request.Headers.Authorization = expected;
+        StringValues seenByNext = default;
+        var middleware = Create(queue, ctx =>
+        {
+            seenByNext = ctx.Request.Headers.Authorization;
+            return WriteJson(ctx, OrderJson);
+        }, diagnosticsKey: "test-diagnostics-key");
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(expected.ToArray(), seenByNext.ToArray());
     }
 
     [Fact]

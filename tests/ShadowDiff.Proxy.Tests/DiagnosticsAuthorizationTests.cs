@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Primitives;
 
 namespace ShadowDiff.Proxy.Tests;
 
@@ -60,5 +61,41 @@ public class DiagnosticsAuthorizationTests
         context.Request.Headers.Authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("ops:"));
 
         Assert.False(DiagnosticsAuthorization.IsAuthorized(context.Request, configuredKey));
+        Assert.False(DiagnosticsAuthorization.ContainsCredential(context.Request, configuredKey));
+    }
+
+    [Fact]
+    public void Multi_value_authorization_headers_are_rejected_for_auth_but_detected_for_stripping()
+    {
+        var diag = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"ops:{Key}"));
+        var other = "Bearer upstream-token";
+
+        var firstContext = new DefaultHttpContext();
+        firstContext.Request.Headers.Authorization = new StringValues([diag, other]);
+
+        var secondContext = new DefaultHttpContext();
+        secondContext.Request.Headers.Authorization = new StringValues([other, diag]);
+
+        var combinedContext = new DefaultHttpContext();
+        combinedContext.Request.Headers.Authorization = $"{other}, {diag}";
+
+        Assert.False(DiagnosticsAuthorization.IsAuthorized(firstContext.Request, Key));
+        Assert.False(DiagnosticsAuthorization.IsAuthorized(secondContext.Request, Key));
+        Assert.False(DiagnosticsAuthorization.IsAuthorized(combinedContext.Request, Key));
+
+        Assert.True(DiagnosticsAuthorization.ContainsCredential(firstContext.Request, Key));
+        Assert.True(DiagnosticsAuthorization.ContainsCredential(secondContext.Request, Key));
+        Assert.True(DiagnosticsAuthorization.ContainsCredential(combinedContext.Request, Key));
+    }
+
+    [Fact]
+    public void Multi_value_authorization_headers_without_diagnostics_key_are_not_flagged()
+    {
+        var otherBasic = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("alice:her-real-password"));
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Authorization = new StringValues(["Bearer upstream-token", otherBasic]);
+
+        Assert.False(DiagnosticsAuthorization.IsAuthorized(context.Request, Key));
+        Assert.False(DiagnosticsAuthorization.ContainsCredential(context.Request, Key));
     }
 }

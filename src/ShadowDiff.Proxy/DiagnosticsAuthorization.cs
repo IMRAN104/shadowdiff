@@ -18,13 +18,56 @@ internal static class DiagnosticsAuthorization
             return false;
         }
 
+        if (!request.Headers.TryGetValue("Authorization", out var values) || values.Count != 1)
+        {
+            return false;
+        }
+
+        return MatchesCredential(values[0], configuredKey);
+    }
+
+    public static bool ContainsCredential(HttpRequest request, string? configuredKey)
+    {
+        if (string.IsNullOrEmpty(configuredKey))
+        {
+            return false;
+        }
+
         if (!request.Headers.TryGetValue("Authorization", out var values))
         {
             return false;
         }
 
-        var header = values.ToString();
-        if (!header.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
+        foreach (var raw in values)
+        {
+            if (string.IsNullOrEmpty(raw))
+            {
+                continue;
+            }
+
+            if (MatchesCredential(raw.Trim(), configuredKey))
+            {
+                return true;
+            }
+
+            if (raw.Contains(','))
+            {
+                foreach (var part in raw.Split(','))
+                {
+                    if (MatchesCredential(part.Trim(), configuredKey))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesCredential(string? header, string configuredKey)
+    {
+        if (string.IsNullOrEmpty(header) || !header.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
