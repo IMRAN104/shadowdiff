@@ -58,7 +58,7 @@ flowchart LR
 
 An HTTP status mismatch (for example 200 vs 500) is recorded as one `ValueMismatch` at `$` with values `HTTP 200` and `HTTP 500`, and the bodies are not compared. Statuses are compared first: the mismatch is reported whatever either body's size, encoding or media type, so a legacy HTML 500 that becomes a JSON 200, or a JSON 200 that becomes an oversized 500, still shows up and counts as `completed`. The body skips (`skippedOversize`, `skippedNonJson`) apply only when the statuses are equal. A `HEAD` response is compared on status alone; its advertised `Content-Length` is not treated as an oversized body.
 
-If the shadow response's body cannot be read at all (connection reset, malformed chunked framing, a read that fails mid-body), the status that did arrive is still used: a status mismatch is recorded and counted as above. When the statuses are equal there is nothing to compare, so the job ends in the outcome the primary's body already determined — `skippedNonJson` if the primary was not JSON, `skippedOversize` if it exceeded the cap — and otherwise counts as `failed`, because the shadow call did not deliver a comparable response. The read failure is logged at Warning with its exception (path only, never the query string) rather than being silently swallowed.
+If the shadow response's body cannot be read at all (connection reset, malformed chunked framing, a read that fails mid-body), the status that did arrive is still used: a status mismatch is recorded and counted as above. When the statuses are equal there is nothing to compare, so the job ends in the outcome the primary's body already determined: `skippedNonJson` if the primary was not JSON, `skippedOversize` if it exceeded the cap — and otherwise counts as `failed`, because the shadow call did not deliver a comparable response. The read failure is logged at Warning with its exception (path only, never the query string) rather than being silently swallowed.
 
 ### Comparison budget
 
@@ -134,7 +134,7 @@ docker compose up --build
 open http://localhost:8080/shadowdiff # or xdg-open; the dashboard (Basic auth: any user name, password "demo-diagnostics-key")
 ```
 
-All compose ports are bound to `127.0.0.1` only — the demo is a local tool and the diagnostics output can contain captured response data.
+All compose ports are bound to `127.0.0.1` only. The demo is a local tool and the diagnostics output can contain captured response data.
 
 | Service | Port | Role |
 |---|---|---|
@@ -266,6 +266,15 @@ Section `ShadowDiff` in `src/ShadowDiff.Proxy/appsettings.json`; every key can b
 
 The primary upstream is standard YARP configuration (`ReverseProxy` section; the demo uses cluster `legacy`, destination `d1`).
 
+## Documentation
+
+The [docs/](docs/README.md) directory goes deeper than this README:
+
+- [Architecture](docs/architecture.md): components, request and background data flow, the worker outcome precedence, and the main algorithms.
+- [Design decisions](docs/decisions.md): what was chosen, why, what was rejected, and the trade-offs.
+- [Limitations](docs/limitations.md): honest limits, scaling bounds, security scope, what this is not, and what could not be verified.
+- [Interview guide](docs/interview-guide.md): likely questions with short answers grounded in this code.
+
 ## Tests
 
 | Project | Tests | Covers |
@@ -274,7 +283,7 @@ The primary upstream is standard YARP configuration (`ReverseProxy` section; the
 | `tests/ShadowDiff.Proxy.Tests` | 263 | Queue shedding and exact drop accounting under concurrency, non-idempotent skip, tee capture (sync/async, `RequestAborted`, error isolation) and header policy, oversize and non-JSON skips (including shadow `Content-Type` and `identity` encoding), deterministic timeout, capture-to-replay escaped path preservation, oversize, and constructor-compatibility client tests, worker with a fake shadow client (diffs, invalid JSON, throwing store, failures, survival, shutdown), store aggregation, concurrent snapshot safety and caps, truncation marker over the cap and allowlisted reason retention when examples are off, diagnostics authorization (SHA-256 constant-time compare unit tests + loopback Basic auth), diagnostics credential stripped from single- and multi-value `Authorization` headers on proxied and unmatched `/shadowdiff/*` traffic, path normalization, options validation (including whitespace diagnostics key rejection) and URL hygiene, constructor guards, DI handler settings, dashboard encoding and responsive table wrappers |
 | `tests/ShadowDiff.Acceptance.Tests` | 6 | In-process acceptance: the real `LegacyApi`, `RewriteApi` and `ShadowDiff.Proxy` programs hosted via `WebApplicationFactory`/TestServer with in-memory transports (not a Docker run; no sockets, no fixed ports). Legacy response returned byte-for-byte, exact `/orders/1` (including wire string-enum JSON) and `/users` findings, a shadow that stalls its body after the headers (timed out, worker keeps going), the shadow down, and diagnostics route matching without trailing slash or proxy fallthrough |
 
-638 xUnit test cases (counted by discovered test cases across `[Fact]` and expanded `[Theory]` rows: 369 Core + 263 Proxy + 6 Acceptance). Sixteen `DiagnosticsAuthTests` cases bind a real loopback Kestrel port; the remaining 622 run in-process without sockets. CI (`.github/workflows/ci.yml`) runs restore, `dotnet format --verify-no-changes`, build, and test with XPlat Code Coverage on every push and pull request, then validates the compose file and builds the images.
+638 xUnit test cases (counted by discovered test cases across `[Fact]` and expanded `[Theory]` rows: 369 Core + 263 Proxy + 6 Acceptance). Sixteen `DiagnosticsAuthTests` cases bind a real loopback Kestrel port; the remaining 622 run in-process without sockets. CI (`.github/workflows/ci.yml`) runs restore, `dotnet format --verify-no-changes`, build, and test with XPlat Code Coverage on every push and pull request, then validates the compose file and builds the images. No coverage percentage is quoted here: the test projects reference `coverlet.collector` and CI uploads the Cobertura reports, but no figure from a run is recorded in this repository.
 
 ## Limitations
 
@@ -289,6 +298,7 @@ Known and deliberate for an MVP:
 - **Endpoint grouping is heuristic.** Integer and GUID path segments become `{id}`; other ids (slugs, composite keys) create one entry per value, bounded by the store's 1,000-endpoint cap.
 - **Global rules.** Ignore, ordering and tolerance rules apply to every endpoint.
 - **In-process acceptance tests only.** The automated acceptance suite (`tests/ShadowDiff.Acceptance.Tests`) runs the real demo programs and proxy on `TestServer` over in-memory transports rather than live containers; CI validates `docker compose config` and builds the images, while running `docker compose up` plus `./scripts/demo.sh` is manual.
+- **Docker not run end to end.** In the environment this was written in, the Docker CLI and Compose plugin exist and `docker compose config --quiet` succeeds, but no Docker daemon was reachable. The images, the health checks, the `service_started` dependency on `rewrite` and the `docker compose up` demo flow have therefore never been executed here. The `dotnet run` path and the in-process acceptance tests are the verified ones.
 
 ## v2 / cut from the MVP
 
