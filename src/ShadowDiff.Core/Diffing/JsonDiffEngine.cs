@@ -402,20 +402,17 @@ public static class JsonDiffEngine
             JsonArray primary, JsonArray shadow, List<int> unmatchedPrimary, List<int> unmatchedShadow)
         {
             var pairs = new List<(int Primary, int Shadow)>();
-            var remainingShadow = unmatchedShadow
-                .OrderBy(j => CanonicalElement(shadow[j], j), StringComparer.Ordinal)
-                .ThenBy(j => RawForm(shadow[j]), StringComparer.Ordinal).ThenBy(j => j).ToList();
+            var remainingShadow = OrderByCanonicalAndRaw(shadow, unmatchedShadow);
+            var sortedPrimary = OrderByCanonicalAndRaw(primary, unmatchedPrimary);
 
             // Taken-set instead of List.Remove: removing the head element shifts the whole
             // remaining list per pair (quadratic slot moves at body-cap array sizes). Each
             // pairing decision charges the traversal budget like every other loop.
             var taken = new HashSet<int>();
-            var speculate = (long)unmatchedPrimary.Count * remainingShadow.Count <= 256;
+            var speculate = (long)sortedPrimary.Count * remainingShadow.Count <= 256;
             var head = 0;
 
-            foreach (var i in unmatchedPrimary
-                .OrderBy(i => CanonicalElement(primary[i], i), StringComparer.Ordinal)
-                .ThenBy(i => RawForm(primary[i]), StringComparer.Ordinal).ThenBy(i => i))
+            foreach (var i in sortedPrimary)
             {
                 while (head < remainingShadow.Count && taken.Contains(remainingShadow[head]))
                 {
@@ -455,17 +452,65 @@ public static class JsonDiffEngine
             }
 
             var pairedPrimary = pairs.Select(p => p.Primary).ToHashSet();
-            var missing = unmatchedPrimary.Where(i => !pairedPrimary.Contains(i))
-                .OrderBy(i => CanonicalElement(primary[i], i), StringComparer.Ordinal)
-                .ThenBy(i => RawForm(primary[i]), StringComparer.Ordinal).ThenBy(i => i).ToList();
 
-            // No final sort for the pairs: the loop above visits primary leftovers in the
-            // engine's total order and appends each pair as it is decided, so the list is
-            // already in emission order. (Re-deriving the keys here would re-canonicalize
-            // every paired element — charged traversal steps spent on no new information.)
-            return (pairs, missing, remainingShadow.Where(j => !taken.Contains(j))
-                .OrderBy(j => CanonicalElement(shadow[j], j), StringComparer.Ordinal)
-                .ThenBy(j => RawForm(shadow[j]), StringComparer.Ordinal).ThenBy(j => j).ToList());
+            // sortedPrimary and remainingShadow are already in the engine's total order
+            // (canonical form, raw text, index), so filtering preserves emission order without
+            // re-canonicalizing or re-formatting every element.
+            var missing = sortedPrimary.Where(i => !pairedPrimary.Contains(i)).ToList();
+            var extra = remainingShadow.Where(j => !taken.Contains(j)).ToList();
+            return (pairs, missing, extra);
+        }
+
+        private List<int> OrderByCanonicalAndRaw(JsonArray array, List<int> indices)
+        {
+            var keys = new Dictionary<int, string>(indices.Count);
+            var groups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            foreach (var index in indices)
+            {
+                var key = CanonicalElement(array[index], index);
+                keys[index] = key;
+                if (!groups.TryGetValue(key, out var group))
+                {
+                    groups[key] = group = new List<int>();
+                }
+
+                group.Add(index);
+            }
+
+            var raw = ComputeRawForTies(array, groups);
+            var ordered = new List<int>(indices);
+            ordered.Sort((a, b) =>
+            {
+                var byKey = string.CompareOrdinal(keys[a], keys[b]);
+                if (byKey != 0)
+                {
+                    return byKey;
+                }
+
+                var byRaw = string.CompareOrdinal(raw.GetValueOrDefault(a, string.Empty), raw.GetValueOrDefault(b, string.Empty));
+                return byRaw != 0 ? byRaw : a.CompareTo(b);
+            });
+            return ordered;
+        }
+
+        private Dictionary<int, string> ComputeRawForTies(JsonArray array, Dictionary<string, List<int>> groups)
+        {
+            var raw = new Dictionary<int, string>();
+            foreach (var key in groups.Keys.OrderBy(k => k, StringComparer.Ordinal))
+            {
+                var group = groups[key];
+                if (group.Count <= 1)
+                {
+                    continue;
+                }
+
+                foreach (var index in group)
+                {
+                    raw[index] = RawForm(array[index]);
+                }
+            }
+
+            return raw;
         }
 
         /// <summary>
@@ -537,16 +582,14 @@ public static class JsonDiffEngine
             Array.Fill(ofShadow, -1);
 
             var shadowKeys = new string[shadow.Count];
-            var shadowRaw = new string[shadow.Count];
             var available = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
-            var groups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            var shadowGroups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
             for (var j = 0; j < shadow.Count; j++)
             {
                 var key = shadowKeys[j] = CanonicalElement(shadow[j], j);
-                shadowRaw[j] = RawForm(shadow[j]);
-                if (!groups.TryGetValue(key, out var indices))
+                if (!shadowGroups.TryGetValue(key, out var indices))
                 {
-                    groups[key] = indices = new List<int>();
+                    shadowGroups[key] = indices = new List<int>();
                 }
 
                 indices.Add(j);
@@ -554,25 +597,55 @@ public static class JsonDiffEngine
 
             // Canonically tied shadow elements (1 vs 1.0) are interchangeable as matches but
             // NOT as leftovers: the survivor's spelling decides its example cost, so under a
-            // tight output budget the report would follow input order. Consume each group in
-            // raw-text order — a function of the multiset — so the leftover set is too.
-            foreach (var (key, indices) in groups)
+            // tight output budget the report would follow input order. Compute RawForm lazily
+            // only for tied groups (charging the step budget) and consume each group in raw-text
+            // order so the leftover set is a function of the multiset.
+            var shadowRaw = ComputeRawForTies(shadow, shadowGroups);
+            foreach (var (key, indices) in shadowGroups)
             {
-                indices.Sort((a, b) =>
+                if (indices.Count > 1)
                 {
-                    var byRaw = string.CompareOrdinal(shadowRaw[a], shadowRaw[b]);
-                    return byRaw != 0 ? byRaw : a.CompareTo(b);
-                });
+                    indices.Sort((a, b) =>
+                    {
+                        var byRaw = string.CompareOrdinal(shadowRaw[a], shadowRaw[b]);
+                        return byRaw != 0 ? byRaw : a.CompareTo(b);
+                    });
+                }
+
                 available[key] = new Queue<int>(indices);
             }
 
             var primaryKeys = new string[primary.Count];
-            var primaryRaw = new string[primary.Count];
+            var primaryGroups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
             for (var i = 0; i < primary.Count; i++)
             {
-                primaryKeys[i] = CanonicalElement(primary[i], i);
-                primaryRaw[i] = RawForm(primary[i]);
+                var key = primaryKeys[i] = CanonicalElement(primary[i], i);
+                if (!primaryGroups.TryGetValue(key, out var indices))
+                {
+                    primaryGroups[key] = indices = new List<int>();
+                }
+
+                indices.Add(i);
             }
+
+            var primaryRaw = ComputeRawForTies(primary, primaryGroups);
+            var primaryOrder = new int[primary.Count];
+            for (var i = 0; i < primary.Count; i++)
+            {
+                primaryOrder[i] = i;
+            }
+
+            Array.Sort(primaryOrder, (a, b) =>
+            {
+                var byKey = string.CompareOrdinal(primaryKeys[a], primaryKeys[b]);
+                if (byKey != 0)
+                {
+                    return byKey;
+                }
+
+                var byRaw = string.CompareOrdinal(primaryRaw.GetValueOrDefault(a, string.Empty), primaryRaw.GetValueOrDefault(b, string.Empty));
+                return byRaw != 0 ? byRaw : a.CompareTo(b);
+            });
 
             // Seeding processes primary elements in the same (canonical, raw, index) order
             // the search below uses: with tied primary elements ([1, 1.0]) competing for one
@@ -580,10 +653,7 @@ public static class JsonDiffEngine
             // it, under a tight output budget, the report. In this order the leftover set
             // is a function of the two multisets on BOTH sides.
             var freeShadow = shadow.Count;
-            foreach (var i in Enumerable.Range(0, primary.Count)
-                .OrderBy(i => primaryKeys[i], StringComparer.Ordinal)
-                .ThenBy(i => primaryRaw[i], StringComparer.Ordinal)
-                .ThenBy(i => i))
+            foreach (var i in primaryOrder)
             {
                 if (available.TryGetValue(primaryKeys[i], out var indices) && indices.TryDequeue(out var j))
                 {
@@ -616,10 +686,23 @@ public static class JsonDiffEngine
                 return !ofPrimary.Contains(-1);
             }
 
-            var primaryOrder = Enumerable.Range(0, primary.Count)
-                .OrderBy(i => primaryKeys[i], StringComparer.Ordinal).ThenBy(i => primaryRaw[i], StringComparer.Ordinal).ThenBy(i => i).ToArray();
-            var shadowOrder = Enumerable.Range(0, shadow.Count)
-                .OrderBy(j => shadowKeys[j], StringComparer.Ordinal).ThenBy(j => shadowRaw[j], StringComparer.Ordinal).ThenBy(j => j).ToArray();
+            var shadowOrder = new int[shadow.Count];
+            for (var j = 0; j < shadow.Count; j++)
+            {
+                shadowOrder[j] = j;
+            }
+
+            Array.Sort(shadowOrder, (a, b) =>
+            {
+                var byKey = string.CompareOrdinal(shadowKeys[a], shadowKeys[b]);
+                if (byKey != 0)
+                {
+                    return byKey;
+                }
+
+                var byRaw = string.CompareOrdinal(shadowRaw.GetValueOrDefault(a, string.Empty), shadowRaw.GetValueOrDefault(b, string.Empty));
+                return byRaw != 0 ? byRaw : a.CompareTo(b);
+            });
 
             var visitedStamp = new int[shadow.Count];
             var stamp = 0;
@@ -810,10 +893,22 @@ public static class JsonDiffEngine
         /// The element's own JSON text, used only as a deterministic tiebreak between
         /// canonically identical elements (1 vs 1.0): parsed numbers keep their source
         /// spelling, so the text distinguishes spellings the canonical form unifies.
-        /// Built by <see cref="JsonValues.RawForm"/> from surrogate-safe primitives —
-        /// never <see cref="JsonNode.ToJsonString()"/>, which throws on lone surrogates.
+        /// Built by <see cref="JsonValues.RawForm(JsonNode?, Func{bool}?, out bool)"/> from
+        /// surrogate-safe primitives — never <see cref="JsonNode.ToJsonString()"/>, which
+        /// throws on lone surrogates — and charged against <see cref="DiffRules.MaxTraversalSteps"/>.
         /// </summary>
-        private static string RawForm(JsonNode? element) => JsonValues.RawForm(element);
+        private string RawForm(JsonNode? element)
+        {
+            var raw = JsonValues.RawForm(element, TryStep, out var budgetExceeded);
+            if (budgetExceeded)
+            {
+                throw new BudgetExceededException(ComparisonTruncationReason.MaxTraversalSteps);
+            }
+
+            return raw;
+        }
+
+        private bool TryStep() => ++_steps <= rules.MaxTraversalSteps;
 
         private void WriteCanonical(JsonNode? node, StringBuilder builder)
         {

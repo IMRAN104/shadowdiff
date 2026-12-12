@@ -237,6 +237,72 @@ public class ComparisonBudgetTests
     }
 
     [Fact]
+    public void Max_diffs_of_one_keeps_one_real_diff_plus_truncation_marker()
+    {
+        var rules = new DiffRules { MaxDiffs = 1 };
+
+        var result = JsonDiffEngine.CompareJson(Leaves(2, 1), Leaves(2, 2), rules);
+
+        Assert.True(result.IsTruncated);
+        Assert.Equal(ComparisonTruncationReason.MaxDiffs, result.TruncationReason);
+        Assert.Equal(2, result.Diffs.Count);
+        Assert.Equal("$.k0", result.Diffs[0].Path);
+        Assert.Equal(DiffKind.ComparisonTruncated, result.Diffs[1].Kind);
+        Assert.Equal(nameof(ComparisonTruncationReason.MaxDiffs), result.Diffs[1].PrimaryValue);
+    }
+
+    [Fact]
+    public void Max_output_bytes_of_one_still_emits_truncation_marker()
+    {
+        var rules = new DiffRules { MaxOutputBytes = 1 };
+
+        var result = JsonDiffEngine.CompareJson("""{"a":1}""", """{"a":2}""", rules);
+
+        Assert.True(result.IsTruncated);
+        Assert.Equal(ComparisonTruncationReason.MaxOutputBytes, result.TruncationReason);
+        var marker = Assert.Single(result.Diffs);
+        Assert.Equal(DiffKind.ComparisonTruncated, marker.Kind);
+        Assert.Equal(nameof(ComparisonTruncationReason.MaxOutputBytes), marker.PrimaryValue);
+    }
+
+    [Fact]
+    public void Raw_form_tiebreak_on_canonically_tied_ignored_subtrees_charges_traversal_steps()
+    {
+        var noise = "[" + string.Join(',', Enumerable.Range(0, 500)) + "]";
+        var doc = $$"""[{"id":1,"noise":{{noise}}},{"id":1,"noise":{{noise}}}]""";
+        var rules = new DiffRules
+        {
+            OrderInsensitiveArrayPaths = PathPattern.ParseAll(["$"]),
+            IgnoredPaths = PathPattern.ParseAll(["$[*].noise"]),
+            MaxTraversalSteps = 200,
+        };
+
+        var result = JsonDiffEngine.CompareJson(doc, doc, rules);
+
+        Assert.True(result.IsTruncated);
+        Assert.Equal(ComparisonTruncationReason.MaxTraversalSteps, result.TruncationReason);
+    }
+
+    [Fact]
+    public void Unique_unordered_elements_with_large_ignored_subtrees_do_not_trigger_raw_form()
+    {
+        var noise = "[" + string.Join(',', Enumerable.Range(0, 500)) + "]";
+        var primary = $$"""[{"id":1,"noise":{{noise}}},{"id":2,"noise":{{noise}}}]""";
+        var shadow = $$"""[{"id":2,"noise":{{noise}}},{"id":1,"noise":{{noise}}}]""";
+        var rules = new DiffRules
+        {
+            OrderInsensitiveArrayPaths = PathPattern.ParseAll(["$"]),
+            IgnoredPaths = PathPattern.ParseAll(["$[*].noise"]),
+            MaxTraversalSteps = 100,
+        };
+
+        var result = JsonDiffEngine.CompareJson(primary, shadow, rules);
+
+        Assert.False(result.IsTruncated);
+        Assert.True(result.IsEquivalent);
+    }
+
+    [Fact]
     public void Example_rendering_stops_at_max_value_length_instead_of_serializing_the_whole_subtree()
     {
         // A programmatically built object is fully materialized up front, so only example rendering allocates.

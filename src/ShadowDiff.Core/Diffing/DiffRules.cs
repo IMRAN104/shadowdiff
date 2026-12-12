@@ -112,8 +112,9 @@ public sealed class DiffRules
     }
 
     /// <summary>
-    /// Per-comparison budget: the most diffs one comparison may emit. Finding one more stops the walk with
-    /// <see cref="ComparisonTruncationReason.MaxDiffs"/>.
+    /// Per-comparison budget: the most real diffs one comparison may emit. Finding one more stops the walk with
+    /// <see cref="ComparisonTruncationReason.MaxDiffs"/> and appends a trailing <see cref="DiffKind.ComparisonTruncated"/>
+    /// sentinel at <c>$</c> outside this limit (so a truncated result can contain up to <c>MaxDiffs + 1</c> entries).
     /// </summary>
     public int MaxDiffs
     {
@@ -129,7 +130,8 @@ public sealed class DiffRules
     /// Per-comparison budget: cumulative size of the emitted paths and example values, counted as UTF-16 bytes
     /// (2 per <see cref="char"/>, i.e. what the strings occupy in memory). Checked before each path or example is
     /// built, so a diff that would cross the budget is never materialized; the walk stops with
-    /// <see cref="ComparisonTruncationReason.MaxOutputBytes"/>.
+    /// <see cref="ComparisonTruncationReason.MaxOutputBytes"/> and appends an uncharged trailing
+    /// <see cref="DiffKind.ComparisonTruncated"/> sentinel at <c>$</c> (so budgets down to 1 byte still report truncation).
     /// </summary>
     public int MaxOutputBytes
     {
@@ -143,7 +145,7 @@ public sealed class DiffRules
 
     /// <summary>
     /// Per-comparison budget: the most nodes the walk may visit, counting structural comparison, canonicalization
-    /// of order-insensitive arrays and example rendering. Exceeding it stops the walk with
+    /// and tie-break raw formatting of order-insensitive arrays, and example rendering. Exceeding it stops the walk with
     /// <see cref="ComparisonTruncationReason.MaxTraversalSteps"/>.
     /// </summary>
     public int MaxTraversalSteps

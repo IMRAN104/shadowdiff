@@ -510,13 +510,25 @@ internal static class JsonValues
     /// elements: numbers keep their source spelling (1 vs 1.0), strings are re-encoded
     /// from their decoded value, containers keep their stored member order.
     /// </summary>
-    internal static string RawForm(JsonNode? node)
+    internal static string RawForm(JsonNode? node) => RawForm(node, tryStep: null, out _);
+
+    /// <summary>
+    /// Like <see cref="RawForm(JsonNode?)"/>, but invokes <paramref name="tryStep"/> for each
+    /// visited node and sets <paramref name="budgetExceeded"/> when it returns <see langword="false"/>.
+    /// </summary>
+    internal static string RawForm(JsonNode? node, Func<bool>? tryStep, out bool budgetExceeded)
     {
+        budgetExceeded = false;
 #pragma warning disable CA1031 // A tiebreak must never throw; see the fallback below.
         try
         {
             var builder = new StringBuilder();
-            WriteRawForm(node, builder);
+            if (!WriteRawForm(node, builder, tryStep))
+            {
+                budgetExceeded = true;
+                return string.Empty;
+            }
+
             return builder.ToString();
         }
         catch (Exception)
@@ -537,7 +549,7 @@ internal static class JsonValues
     // JsonObject with duplicate names — degrades to a "?" marker for THAT node only, and
     // the rest of the element's raw form (the spellings that break canonical ties)
     // survives.
-    private static void WriteRawForm(JsonNode? root, StringBuilder builder)
+    private static bool WriteRawForm(JsonNode? root, StringBuilder builder, Func<bool>? tryStep)
     {
         var work = new Stack<(JsonNode? Node, string? Literal)>();
         work.Push((root, null));
@@ -548,6 +560,11 @@ internal static class JsonValues
             {
                 builder.Append(literal);
                 continue;
+            }
+
+            if (tryStep is not null && !tryStep())
+            {
+                return false;
             }
 
             string? scalar = null;
@@ -622,5 +639,7 @@ internal static class JsonValues
                 builder.Append('?');
             }
         }
+
+        return true;
     }
 }
