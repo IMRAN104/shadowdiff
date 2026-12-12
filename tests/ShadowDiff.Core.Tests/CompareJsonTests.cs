@@ -143,6 +143,22 @@ public class CompareJsonTests
     }
 
     [Fact]
+    public void Programmatic_unordered_array_deeper_than_max_depth_throws_in_paired_comparison()
+    {
+        var primary = new JsonArray { new JsonObject { ["a"] = 1 } };
+        var shadow = new JsonArray { new JsonObject { ["a"] = 2 } };
+        var rules = new DiffRules
+        {
+            MaxDepth = 1,
+            OrderInsensitiveArrayPaths = ShadowDiff.Core.Paths.PathPattern.ParseAll(["$"]),
+        };
+
+        var ex = Assert.Throws<JsonDiffDepthExceededException>(() => JsonDiffEngine.Compare(primary, shadow, rules));
+        Assert.Equal(1, ex.MaxDepth);
+        Assert.Equal("$[0].a", ex.Path);
+    }
+
+    [Fact]
     public void Lone_surrogate_escape_differs_from_the_ordinary_text_that_spells_it()
     {
         // The JSON string "\uD800" denotes one code unit (a lone surrogate). The ordinary

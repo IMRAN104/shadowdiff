@@ -192,7 +192,6 @@ public static class JsonDiffEngine
         private int _pathLength = JsonPath.Root.Length;
         private long _outputBytes;
         private long _steps;
-        private bool _formattingShadow;
 
         public IReadOnlyList<JsonDiff> Diffs => _diffs.AsReadOnly();
 
@@ -480,18 +479,20 @@ public static class JsonDiffEngine
 
             var raw = ComputeRawForTies(array, groups);
             var ordered = new List<int>(indices);
-            ordered.Sort((a, b) =>
-            {
-                var byKey = string.CompareOrdinal(keys[a], keys[b]);
-                if (byKey != 0)
-                {
-                    return byKey;
-                }
-
-                var byRaw = string.CompareOrdinal(raw.GetValueOrDefault(a, string.Empty), raw.GetValueOrDefault(b, string.Empty));
-                return byRaw != 0 ? byRaw : a.CompareTo(b);
-            });
+            ordered.Sort((a, b) => CompareByKeyAndRaw(a, b, keys[a], keys[b], raw));
             return ordered;
+        }
+
+        private static int CompareByKeyAndRaw(int a, int b, string keyA, string keyB, Dictionary<int, string> raw)
+        {
+            var byKey = string.CompareOrdinal(keyA, keyB);
+            if (byKey != 0)
+            {
+                return byKey;
+            }
+
+            var byRaw = string.CompareOrdinal(raw.GetValueOrDefault(a, string.Empty), raw.GetValueOrDefault(b, string.Empty));
+            return byRaw != 0 ? byRaw : a.CompareTo(b);
         }
 
         private Dictionary<int, string> ComputeRawForTies(JsonArray array, Dictionary<string, List<int>> groups)
@@ -525,14 +526,11 @@ public static class JsonDiffEngine
         {
             var diffsBefore = _diffs.Count;
             var pathBefore = _path.Count;
-            var shadowPathBefore = _shadowPath.Count;
-            var segmentLengthsBefore = _segmentLengths.Count;
-            var pathLengthBefore = _pathLength;
             var outputBytesBefore = _outputBytes;
             var truncated = false;
-            PushPair(PathSegment.Item(primaryIndex), PathSegment.Item(shadowIndex));
             try
             {
+                PushPair(PathSegment.Item(primaryIndex), PathSegment.Item(shadowIndex));
                 Compare(primary, shadow);
             }
             catch (BudgetExceededException)
@@ -541,10 +539,11 @@ public static class JsonDiffEngine
             }
             finally
             {
-                while (_path.Count > pathBefore) _path.RemoveAt(_path.Count - 1);
-                while (_shadowPath.Count > shadowPathBefore) _shadowPath.RemoveAt(_shadowPath.Count - 1);
-                while (_segmentLengths.Count > segmentLengthsBefore) _segmentLengths.RemoveAt(_segmentLengths.Count - 1);
-                _pathLength = pathLengthBefore;
+                while (_path.Count > pathBefore)
+                {
+                    Pop();
+                }
+
                 _outputBytes = outputBytesBefore;
             }
 
@@ -636,17 +635,7 @@ public static class JsonDiffEngine
                 primaryOrder[i] = i;
             }
 
-            Array.Sort(primaryOrder, (a, b) =>
-            {
-                var byKey = string.CompareOrdinal(primaryKeys[a], primaryKeys[b]);
-                if (byKey != 0)
-                {
-                    return byKey;
-                }
-
-                var byRaw = string.CompareOrdinal(primaryRaw.GetValueOrDefault(a, string.Empty), primaryRaw.GetValueOrDefault(b, string.Empty));
-                return byRaw != 0 ? byRaw : a.CompareTo(b);
-            });
+            Array.Sort(primaryOrder, (a, b) => CompareByKeyAndRaw(a, b, primaryKeys[a], primaryKeys[b], primaryRaw));
 
             // Seeding processes primary elements in the same (canonical, raw, index) order
             // the search below uses: with tied primary elements ([1, 1.0]) competing for one
@@ -693,17 +682,7 @@ public static class JsonDiffEngine
                 shadowOrder[j] = j;
             }
 
-            Array.Sort(shadowOrder, (a, b) =>
-            {
-                var byKey = string.CompareOrdinal(shadowKeys[a], shadowKeys[b]);
-                if (byKey != 0)
-                {
-                    return byKey;
-                }
-
-                var byRaw = string.CompareOrdinal(shadowRaw.GetValueOrDefault(a, string.Empty), shadowRaw.GetValueOrDefault(b, string.Empty));
-                return byRaw != 0 ? byRaw : a.CompareTo(b);
-            });
+            Array.Sort(shadowOrder, (a, b) => CompareByKeyAndRaw(a, b, shadowKeys[a], shadowKeys[b], shadowRaw));
 
             var visitedStamp = new int[shadow.Count];
             var stamp = 0;
@@ -998,37 +977,25 @@ public static class JsonDiffEngine
             builder.Append('[').AppendJoin(',', elements).Append(']');
         }
 
-        private void Push(PathSegment segment)
-        {
-            PushUnchecked(segment);
-            if (_path.Count > rules.MaxDepth)
-            {
-                throw new JsonDiffDepthExceededException(JsonPath.Format(_path), rules.MaxDepth);
-            }
-        }
+        private void Push(PathSegment segment) => PushCore(segment, segment, checkDepth: true);
 
         /// <summary>Push differing segments for the two sides (paired elements of an order-insensitive array).</summary>
-        private void PushPair(PathSegment primarySegment, PathSegment shadowSegment)
+        private void PushPair(PathSegment primarySegment, PathSegment shadowSegment) => PushCore(primarySegment, shadowSegment, checkDepth: true);
+
+        /// <summary>Push without the depth check, for example rendering (which has its own depth limit).</summary>
+        private void PushUnchecked(PathSegment segment) => PushCore(segment, segment, checkDepth: false);
+
+        private void PushCore(PathSegment primarySegment, PathSegment shadowSegment, bool checkDepth)
         {
             var length = JsonPath.FormattedLength(primarySegment);
             _path.Add(primarySegment);
             _segmentLengths.Add(length);
             _pathLength += length;
             _shadowPath.Add(shadowSegment);
-            if (_path.Count > rules.MaxDepth)
+            if (checkDepth && _path.Count > rules.MaxDepth)
             {
                 throw new JsonDiffDepthExceededException(JsonPath.Format(_path), rules.MaxDepth);
             }
-        }
-
-        /// <summary>Push without the depth check, for example rendering (which has its own depth limit).</summary>
-        private void PushUnchecked(PathSegment segment)
-        {
-            var length = JsonPath.FormattedLength(segment);
-            _path.Add(segment);
-            _segmentLengths.Add(length);
-            _pathLength += length;
-            _shadowPath.Add(segment);
         }
 
         private void Pop()
@@ -1040,12 +1007,9 @@ public static class JsonDiffEngine
             _shadowPath.RemoveAt(last);
         }
 
-        /// <summary>The path redaction is checked against: the shadow side's own path while its example is formatted.</summary>
-        private List<PathSegment> ActivePath => _formattingShadow ? _shadowPath : _path;
-
         private void Step()
         {
-            if (++_steps > rules.MaxTraversalSteps)
+            if (!TryStep())
             {
                 throw new BudgetExceededException(ComparisonTruncationReason.MaxTraversalSteps);
             }
@@ -1114,15 +1078,15 @@ public static class JsonDiffEngine
         /// </remarks>
         private string Format(JsonNode? node, bool shadowSide)
         {
-            _formattingShadow = shadowSide;
-            if (rules.IsHidden(ActivePath))
+            var activePath = shadowSide ? _shadowPath : _path;
+            if (rules.IsHidden(activePath))
             {
                 return DiffRules.RedactedPlaceholder;
             }
 
             var limit = rules.MaxValueLength;
             var builder = new StringBuilder(Math.Min(limit + 8, 64));
-            return WriteDisplay(node, builder, limit, depth: 0)
+            return WriteDisplay(node, activePath, builder, limit, depth: 0)
                 ? JsonValues.Truncate(builder.ToString(), limit)
                 : TooDeepToDisplay;
         }
@@ -1131,7 +1095,7 @@ public static class JsonDiffEngine
         /// Writes <paramref name="node"/> until <paramref name="builder"/> holds more than <paramref name="limit"/>
         /// characters (the caller truncates). Returns <see langword="false"/> if the value is nested too deeply.
         /// </summary>
-        private bool WriteDisplay(JsonNode? node, StringBuilder builder, int limit, int depth)
+        private bool WriteDisplay(JsonNode? node, List<PathSegment> activePath, StringBuilder builder, int limit, int depth)
         {
             Step();
             if (depth > rules.MaxDepth)
@@ -1166,7 +1130,7 @@ public static class JsonDiffEngine
                         AppendQuotedBounded(builder, name, limit);
                         builder.Append(':');
                         PushUnchecked(PathSegment.Property(name));
-                        var ok = WriteDisplayChild(value, builder, limit, depth + 1);
+                        var ok = WriteDisplayChild(value, activePath, builder, limit, depth + 1);
                         Pop();
                         if (!ok)
                         {
@@ -1188,7 +1152,7 @@ public static class JsonDiffEngine
 
                         builder.Append(i == 0 ? "" : ",");
                         PushUnchecked(PathSegment.Item(i));
-                        var ok = WriteDisplayChild(array[i], builder, limit, depth + 1);
+                        var ok = WriteDisplayChild(array[i], activePath, builder, limit, depth + 1);
                         Pop();
                         if (!ok)
                         {
@@ -1204,15 +1168,15 @@ public static class JsonDiffEngine
         }
 
         /// <summary>Writes a child whose segment is already pushed, redacting it if its path is hidden.</summary>
-        private bool WriteDisplayChild(JsonNode? node, StringBuilder builder, int limit, int depth)
+        private bool WriteDisplayChild(JsonNode? node, List<PathSegment> activePath, StringBuilder builder, int limit, int depth)
         {
-            if (rules.IsHidden(ActivePath))
+            if (rules.IsHidden(activePath))
             {
                 AppendBounded(builder, DiffRules.RedactedPlaceholder, limit);
                 return true;
             }
 
-            return WriteDisplay(node, builder, limit, depth);
+            return WriteDisplay(node, activePath, builder, limit, depth);
         }
 
         private static void AppendBounded(StringBuilder builder, string text, int limit)
