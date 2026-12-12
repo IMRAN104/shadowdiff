@@ -351,8 +351,19 @@ public class HttpShadowClientTests
         rewrittenContext.Response.Body = new MemoryStream();
         await middleware.InvokeAsync(rewrittenContext);
 
+        // Earlier middleware turned an encoded slash into a path separator without updating RawTarget:
+        // raw target must be discarded because segment boundaries no longer match.
+        var slashRewrittenContext = new DefaultHttpContext();
+        slashRewrittenContext.Request.Method = "GET";
+        slashRewrittenContext.Request.Path = new PathString("/items/a/b");
+        slashRewrittenContext.Features.Get<IHttpRequestFeature>()!.RawTarget = "/items/a%2Fb";
+        slashRewrittenContext.Response.Body = new MemoryStream();
+        await middleware.InvokeAsync(slashRewrittenContext);
+
         Assert.True(queue.Reader.TryRead(out var pathBaseJob));
         Assert.True(queue.Reader.TryRead(out var rewrittenJob));
+        Assert.True(queue.Reader.TryRead(out var slashRewrittenJob));
+        Assert.Null(slashRewrittenJob!.EscapedPath);
 
         var capturedUris = new List<string>();
         var handler = new CapturingHandler((req, _) =>
@@ -367,9 +378,11 @@ public class HttpShadowClientTests
 
         await client.SendAsync(pathBaseJob!, CancellationToken.None);
         await client.SendAsync(rewrittenJob!, CancellationToken.None);
+        await client.SendAsync(slashRewrittenJob, CancellationToken.None);
 
         Assert.Equal("http://shadow.test/v2/items/a%2523b?expand=1", capturedUris[0]);
         Assert.Equal("http://shadow.test/v2/rewritten/a%2523b", capturedUris[1]);
+        Assert.Equal("http://shadow.test/v2/items/a/b", capturedUris[2]);
     }
 
     [Theory]

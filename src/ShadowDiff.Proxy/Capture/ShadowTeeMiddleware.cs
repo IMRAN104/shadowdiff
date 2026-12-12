@@ -242,7 +242,7 @@ public sealed partial class ShadowTeeMiddleware
             var rawSegmentEnd = nextRawSlash >= 0 ? nextRawSlash : rawPath.Length;
             var rawSegment = rawPath[rawIndex..rawSegmentEnd];
 
-            if (!SegmentEquals(rawSegment, baseSegment, StringComparison.OrdinalIgnoreCase))
+            if (!MatchesUnescapedPreservingSlashes(rawSegment, baseSegment, StringComparison.OrdinalIgnoreCase))
             {
                 strippedRawPath = string.Empty;
                 return false;
@@ -280,12 +280,12 @@ public sealed partial class ShadowTeeMiddleware
         return true;
     }
 
-    private static bool SegmentEquals(string rawSegment, string decodedSegment, StringComparison comparison)
+    private static bool MatchesUnescapedPreservingSlashes(string rawValue, string decodedValue, StringComparison comparison)
     {
-        var unescaped = rawSegment.Contains('%', StringComparison.Ordinal)
-            ? UnescapePreservingEncodedSlashes(rawSegment)
-            : rawSegment;
-        return string.Equals(unescaped, decodedSegment, comparison);
+        var unescaped = rawValue.Contains('%', StringComparison.Ordinal)
+            ? UnescapePreservingEncodedSlashes(rawValue)
+            : rawValue;
+        return string.Equals(unescaped, decodedValue, comparison);
     }
 
     private static string? ExtractRawPath(string rawTarget)
@@ -312,20 +312,9 @@ public sealed partial class ShadowTeeMiddleware
         return pathStart >= 0 ? targetWithoutQuery[pathStart..] : "/";
     }
 
-    private static bool MatchesDecodedPath(string rawPath, string decodedPath)
-    {
-        if (!rawPath.Contains('%', StringComparison.Ordinal))
-        {
-            return string.Equals(rawPath, decodedPath, StringComparison.Ordinal);
-        }
-
-        if (string.Equals(UnescapePreservingEncodedSlashes(rawPath), decodedPath, StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        return string.Equals(Uri.UnescapeDataString(rawPath), decodedPath, StringComparison.Ordinal);
-    }
+    private static bool MatchesDecodedPath(string rawPath, string decodedPath) =>
+        // Preserve %2F/%2f so raw and decoded paths must agree on segment boundaries.
+        MatchesUnescapedPreservingSlashes(rawPath, decodedPath, StringComparison.Ordinal);
 
     private static string UnescapePreservingEncodedSlashes(string rawPath)
     {
