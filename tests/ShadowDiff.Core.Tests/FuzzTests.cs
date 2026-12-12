@@ -10,7 +10,7 @@ using static ShadowDiff.Core.Tests.TestJson;
 namespace ShadowDiff.Core.Tests;
 
 /// <summary>
-/// Seeded property tests for the diff engine (Round 4, angle a). Every case derives from a fixed seed plus the case
+/// Seeded property tests for the diff engine. Every case derives from a fixed seed plus the case
 /// index, so a failure is reproducible from the reported seed. Each property collects all failing cases and reports
 /// the smallest failing input (by text length) to make the counterexample easy to read.
 /// </summary>

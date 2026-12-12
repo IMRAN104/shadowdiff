@@ -10,9 +10,8 @@ using ShadowDiff.Proxy.Storage;
 namespace ShadowDiff.Acceptance.Tests;
 
 /// <summary>
-/// In-process acceptance: the demo applications hosted via TestServer; not a Docker run.
-/// One test per PASS CONDITION P1–P5 of ROUND3-BRIEF.md Fix 6 (Astra Major §12). P6 (runs under plain
-/// <c>dotnet test</c>, no Docker, no fixed ports) is a property of the suite: every transport is in-memory.
+/// In-process acceptance suite: the demo applications and proxy hosted via TestServer with
+/// in-memory transports only (no Docker, no listening sockets, no fixed ports).
 /// </summary>
 public sealed class ThreeServiceAcceptanceTests
 {

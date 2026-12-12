@@ -85,9 +85,9 @@ public class DiffRulesTests
         string ignored, string unordered) =>
         DiffRules.Create(ignoredPaths: [ignored], orderInsensitiveArrayPaths: [unordered]);
 
-    // Round 6 probes: the segment-alignment shapes around an order-insensitive pattern's own
-    // [*] segment. The array a concrete [n] indexes is the value at the pattern prefix before
-    // [n]; rejection is due exactly when that prefix can name an order-insensitive array.
+    // Segment-alignment cases around an order-insensitive pattern's own [*] segment.
+    // The array a concrete [n] indexes is the value at the pattern prefix before [n];
+    // rejection is due exactly when that prefix can name an order-insensitive array.
     [Theory]
     [InlineData("$[0].v", "$")]            // [0] indexes the root array itself, declared order-insensitive
     [InlineData("$[0][1]", "$[*]")]        // [1] indexes the array inside root element 0, covered by $[*]

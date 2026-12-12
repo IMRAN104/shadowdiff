@@ -39,7 +39,7 @@ public class ServiceRegistrationTests
     [Fact]
     public void Shadow_http_client_has_no_timeout_of_its_own()
     {
-        // F6: HttpShadowClient arms a per-job linked deadline for ShadowTimeout. A second
+        // HttpShadowClient arms a per-job linked deadline for ShadowTimeout. A second
         // timer (HttpClient.Timeout set to the same duration) races it, and if the
         // HttpClient timer wins, a raw TaskCanceledException escapes SendAsync's filters
         // instead of TimeoutException. The named client must therefore have no timeout of

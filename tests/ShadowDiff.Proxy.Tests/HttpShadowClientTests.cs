@@ -324,9 +324,8 @@ public class HttpShadowClientTests
     [Fact]
     public async Task Body_read_failure_is_logged_with_its_exception_before_the_response_is_flagged()
     {
-        // F3 discarded the read exception entirely: the worker counted Failed with no
-        // diagnostic anywhere. The client must log the failure (with the exception) at
-        // Warning when it flags a response BodyReadFailed.
+        // When a body read fails after headers, log the exception at Warning before
+        // flagging the response BodyReadFailed so the cause is not lost.
         var logger = new CapturingLogger();
         var client = CreateClient(new StubHandler(_ =>
         {

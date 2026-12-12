@@ -343,7 +343,7 @@ public class ShadowTeeMiddlewareTests
     [Fact]
     public async Task Request_body_is_not_read_before_downstream_is_invoked()
     {
-        // Astra Major 6, target 1: zero request-body reads before the downstream pipeline runs.
+        // Zero request-body reads before the downstream pipeline runs.
         var queue = new ShadowQueue(10, _metrics);
         var context = NewContext("GET", "/search");
         var payload = Encoding.UTF8.GetBytes("""{"q":"guarded"}""");
@@ -368,7 +368,7 @@ public class ShadowTeeMiddlewareTests
     [Fact]
     public async Task Request_capture_never_issues_a_read_larger_than_64_KiB_regardless_of_the_cap()
     {
-        // Astra Major 6, target 2: bounded incremental capture; no MaxBodyBytes-sized read for an unknown length.
+        // Bounded incremental capture: no MaxBodyBytes-sized read for an unknown length.
         const int cap = 8 * 1024 * 1024;
         var queue = new ShadowQueue(10, _metrics);
         var payload = RandomBytes(100 * 1024, seed: 1);
@@ -391,7 +391,7 @@ public class ShadowTeeMiddlewareTests
     [Fact]
     public async Task Tiny_unknown_length_request_body_does_not_allocate_the_cap()
     {
-        // Astra Major 6, target 2: the capture buffer starts at <= 16 KiB, not MaxBodyBytes + 1.
+        // The capture buffer starts at <= 16 KiB, not MaxBodyBytes + 1.
         var queue = new ShadowQueue(10, _metrics);
         var context = NewChunkedContext("GET", "/search", out _, "q=1"u8.ToArray());
         var middleware = Create(queue, async ctx =>
@@ -410,7 +410,7 @@ public class ShadowTeeMiddlewareTests
     [Fact]
     public async Task Request_capture_buffer_never_exceeds_MaxBodyBytes()
     {
-        // Astra Major 6, target 2: a body of exactly the cap is captured without holding more than the cap.
+        // A body of exactly the cap is captured without holding more than the cap.
         const int cap = 100_000;
         var queue = new ShadowQueue(10, _metrics);
         var payload = RandomBytes(cap, seed: 2);
@@ -433,7 +433,7 @@ public class ShadowTeeMiddlewareTests
     [Fact]
     public async Task Request_body_is_forwarded_byte_identical_and_complete_capture_enqueues_the_exact_body()
     {
-        // Astra Major 6, target 4: pass-through forwarding is byte-identical across uneven read sizes.
+        // Pass-through forwarding is byte-identical across uneven read sizes.
         var queue = new ShadowQueue(10, _metrics);
         var payload = RandomBytes(300 * 1024 + 17, seed: 3);
         var context = NewChunkedContext("GET", "/search", out _, payload);
@@ -465,7 +465,7 @@ public class ShadowTeeMiddlewareTests
     [Fact]
     public async Task Unknown_length_request_body_over_the_cap_is_forwarded_intact_with_no_job_and_counted_oversize()
     {
-        // Astra Major 6, target 4: overflow discovered mid-stream keeps today's outcome.
+        // Overflow discovered mid-stream still delivers the full body and skips shadowing.
         var queue = new ShadowQueue(10, _metrics);
         var payload = RandomBytes(500, seed: 4);
         var context = NewChunkedContext("GET", "/search", out _, payload);
@@ -489,7 +489,7 @@ public class ShadowTeeMiddlewareTests
     [Fact]
     public async Task Incompletely_read_request_body_produces_no_job()
     {
-        // Astra Major 6, target 4: without EOF the capture is not the exact body, so nothing is shadowed.
+        // Without EOF the capture is not the exact body, so nothing is shadowed.
         var queue = new ShadowQueue(10, _metrics);
         var payload = RandomBytes(1000, seed: 5);
         var context = NewChunkedContext("GET", "/search", out _, payload);
@@ -509,7 +509,7 @@ public class ShadowTeeMiddlewareTests
     [Fact]
     public async Task Request_body_ending_before_its_declared_length_produces_no_job()
     {
-        // F5: end-of-stream before the declared Content-Length is an incomplete capture,
+        // End-of-stream before the declared Content-Length is an incomplete capture,
         // not a complete short body — the declared length is the completion contract.
         var queue = new ShadowQueue(10, _metrics);
         var context = NewContext("GET", "/search", requestBody: new string('x', 40));

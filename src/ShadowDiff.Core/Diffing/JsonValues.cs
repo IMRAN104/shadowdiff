@@ -22,7 +22,7 @@ internal enum JsonType
 /// (value = sign × digits-as-integer × 10^exp; digits carry no leading/trailing zeros).
 /// Equality and tolerance checks are exact at any magnitude — values beyond the decimal
 /// and double ranges (1e400, 1e-400, 1e100000000) keep their true identity instead of
-/// collapsing to infinity or zero (Astra Major §4). The exponent is a
+/// collapsing to infinity or zero. The exponent is a
 /// <see cref="BigInteger"/>, so it stays exact for exponent digit strings of any length
 /// (a saturated <see cref="long"/> would re-introduce false equality beyond ~4e18, and a
 /// naive accumulator overflows). All work is bounded by the digit counts of the input

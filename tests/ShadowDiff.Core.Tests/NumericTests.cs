@@ -182,7 +182,7 @@ public class NumericTests
     public void Tolerance_carry_chains_exceed_beyond(string primary, string shadow, int tolerance) =>
         Assert.Single(Diff($"[{primary}]", $"[{shadow}]", Tolerance(tolerance)));
 
-    // Adversarial shapes for the exact tolerance walk (fix F1): ~20k-digit significands
+    // Adversarial shapes for the exact tolerance walk: ~20k-digit significands
     // with ~20k-digit exponents. Work and space must stay linear in the token digit
     // counts; the allocation bound is far below digits × exponent-width.
     private const int HugeDigits = 20_000;
