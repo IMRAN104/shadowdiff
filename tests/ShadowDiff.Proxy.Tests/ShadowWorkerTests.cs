@@ -296,6 +296,10 @@ public class ShadowWorkerTests
         using var worker = CreateWorker(new FakeShadowClient(_ => TestJobs.Json("{}")));
 
         await worker.StartAsync(CancellationToken.None);
+        // .NET 10 BackgroundService schedules ExecuteAsync via Task.Run; process one job so the loop
+        // is guaranteed to be running and parked on ReadAllAsync before StopAsync cancels it.
+        _queue.TryEnqueue(TestJobs.Get("/health"));
+        await WaitUntil(() => _metrics.Snapshot().Completed == 1);
         await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);

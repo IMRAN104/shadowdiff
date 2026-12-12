@@ -1,12 +1,12 @@
 # ShadowDiff
 
-A .NET 8 reverse proxy for migrations. It serves live traffic from your legacy service, mirrors the safe (idempotent) requests to the rewritten service in the background, diffs the two JSON responses semantically, and tells you which fields drift, on which endpoint, how often, with example values. You see the drift before users are moved to the new version.
+A .NET 10 reverse proxy for migrations. It serves live traffic from your legacy service, mirrors the safe (idempotent) requests to the rewritten service in the background, diffs the two JSON responses semantically, and tells you which fields drift, on which endpoint, how often, with example values. You see the drift before users are moved to the new version.
 
 Built on [YARP](https://github.com/microsoft/reverse-proxy) and `System.Text.Json`. No code changes in either service.
 
 ## The problem
 
-Rewrites drift. A .NET Framework service is ported to .NET 8, a monolith endpoint is moved to a new service, a stored procedure becomes LINQ. The new code passes its tests, and the tests were written by the people who wrote the new code, from their understanding of what the old code does. The gaps sit exactly where that understanding was wrong:
+Rewrites drift. A .NET Framework service is ported to .NET 10, a monolith endpoint is moved to a new service, a stored procedure becomes LINQ. The new code passes its tests, and the tests were written by the people who wrote the new code, from their understanding of what the old code does. The gaps sit exactly where that understanding was wrong:
 
 - a total that is now rounded (`42.75` becomes `43`),
 - a "no value" that used to be `null` and is now `""`, which breaks a client that checks `=== null`,
@@ -107,7 +107,7 @@ Same idea, different place to run it. Credit where it is due:
 
 Where ShadowDiff differs, and what it costs:
 
-- **Versus Scientist:** ShadowDiff works at the HTTP boundary between two separately deployed services, so neither service changes. That matters for the migration this was built for: .NET Framework to .NET 8, where the old and new code cannot be loaded into the same process. Scientist is the better tool when both paths live in one codebase and you want to compare a single method.
+- **Versus Scientist:** ShadowDiff works at the HTTP boundary between two separately deployed services, so neither service changes. That matters for the migration this was built for: .NET Framework to .NET 10, where the old and new code cannot be loaded into the same process. Scientist is the better tool when both paths live in one codebase and you want to compare a single method.
 - **Versus Diffy:** ShadowDiff filters noise with explicit rules (ignored paths, order-insensitive arrays, tolerance) instead of running a second copy of the legacy service. That is cheaper and the report is easy to explain, but you have to know your noise fields. Diffy discovers them for you at the cost of a third deployment. ShadowDiff is also a .NET app on YARP, so a .NET team can read, extend and host it with the tools they already have, and the diff engine is a plain library (`ShadowDiff.Core`) usable without the proxy.
 - ShadowDiff is a portfolio-sized MVP: in-memory storage, one proxy instance, no UI beyond a table. See [Limitations](#limitations).
 
@@ -149,11 +149,11 @@ ReverseProxy__Clusters__legacy__Destinations__d1__Address: "http://legacy:8081/"
 ShadowDiff__ShadowBaseUrl: "http://rewrite:8082/"
 ```
 
-Each image is a multi-stage build (`mcr.microsoft.com/dotnet/sdk:8.0` to `mcr.microsoft.com/dotnet/aspnet:8.0`) running as the image's non-root `app` user. Compose waits for legacy to pass its `/health` check before starting the proxy; for rewrite it only waits until the container has started, since a slow or failing shadow must not keep the primary path down. (This Compose change is not yet verified in a Docker run.)
+Each image is a multi-stage build (`mcr.microsoft.com/dotnet/sdk:10.0` to `mcr.microsoft.com/dotnet/aspnet:10.0`) running as the image's non-root `app` user. Compose waits for legacy to pass its `/health` check before starting the proxy; for rewrite it only waits until the container has started, since a slow or failing shadow must not keep the primary path down. (This Compose change is not yet verified in a Docker run.)
 
 ### Local `dotnet run`
 
-Requires the .NET 8 SDK. From the repo root, in three terminals:
+Requires the .NET 10 SDK. From the repo root, in three terminals:
 
 ```bash
 dotnet run --project demo/LegacyApi        # http://localhost:8081
@@ -303,7 +303,7 @@ Known and deliberate for an MVP:
 
 ## Tech stack
 
-- .NET 8, C# (latest), nullable enabled, warnings as errors, `latest-recommended` analyzers
+- .NET 10, C# (latest), nullable enabled, warnings as errors, `latest-recommended` analyzers
 - ASP.NET Core minimal APIs, [YARP](https://github.com/microsoft/reverse-proxy) 2.3 (`Yarp.ReverseProxy`)
 - `System.Threading.Channels` (bounded channel), `BackgroundService`, `IHttpClientFactory`, `TimeProvider`
 - `System.Text.Json` (`JsonDocument` / `JsonNode`) for the diff engine
