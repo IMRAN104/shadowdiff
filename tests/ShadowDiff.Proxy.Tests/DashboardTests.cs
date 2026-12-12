@@ -77,12 +77,13 @@ public class DashboardTests
     {
         var html = DashboardRenderer.Render(Stats(store =>
             store.Record("GET", "/orders/1", [new JsonDiff("$.total", DiffKind.ValueMismatch, "42.75", "43")], TestJobs.Epoch)));
+        var normalized = html.ReplaceLineEndings("\n");
 
-        Assert.Contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">", html, StringComparison.Ordinal);
-        Assert.Contains(".table-wrap { overflow-x: auto;", html, StringComparison.Ordinal);
-        Assert.Equal(2, CountOccurrences(html, "<table>"));
-        Assert.Equal(2, CountOccurrences(html, "<div class=\"table-wrap\">\n<table>"));
-        Assert.Equal(2, CountOccurrences(html, "</table>\n</div>"));
+        Assert.Contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">", normalized, StringComparison.Ordinal);
+        Assert.Contains(".table-wrap { overflow-x: auto;", normalized, StringComparison.Ordinal);
+        Assert.Equal(2, CountOccurrences(normalized, "<table>"));
+        Assert.Equal(2, CountOccurrences(normalized, "<div class=\"table-wrap\">\n<table>"));
+        Assert.Equal(2, CountOccurrences(normalized, "</table>\n</div>"));
     }
 
     private static int CountOccurrences(string text, string value)
