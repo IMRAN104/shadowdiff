@@ -68,7 +68,6 @@ public sealed partial class HttpShadowClient : IShadowClient
 
     private async Task<ShadowResponse> SendCoreAsync(ShadowJob job, CancellationToken cancellationToken)
     {
-
         // Concatenate rather than resolve, so a base path on ShadowBaseUrl is preserved.
         using var request = new HttpRequestMessage(new HttpMethod(job.Method), new Uri(_baseUrl + job.PathAndQuery, UriKind.Absolute));
         if (!job.RequestBody.IsEmpty)

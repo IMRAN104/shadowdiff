@@ -41,7 +41,8 @@ public class FuzzTests
                 }
 
                 return null;
-            });
+            }
+            );
         });
 
     // ---------------------------------------------------------------- 2. determinism
@@ -74,7 +75,8 @@ public class FuzzTests
                 }
 
                 return viaText1.Diffs.SequenceEqual(first) ? null : $"CompareJson and Compare disagree:\n{Show(viaText1.Diffs)}\nvs\n{Show(first)}";
-            });
+            }
+            );
         });
 
     // ---------------------------------------------------------------- 3. canonical consistency
@@ -106,7 +108,8 @@ public class FuzzTests
                 }
 
                 return null;
-            });
+            }
+            );
         });
 
     [Fact]
@@ -141,7 +144,8 @@ public class FuzzTests
                 }
 
                 return null;
-            });
+            }
+            );
         });
 
     // ---------------------------------------------------------------- 4. permutation invariance
@@ -188,7 +192,8 @@ public class FuzzTests
                 }
 
                 return null;
-            });
+            }
+            );
         });
 
     [Fact]
@@ -247,7 +252,8 @@ public class FuzzTests
                 }
 
                 return null;
-            });
+            }
+            );
         });
 
     // ---------------------------------------------------------------- 5. robustness
@@ -398,7 +404,8 @@ public class FuzzTests
                 }
 
                 return null;
-            });
+            }
+            );
         });
 
     // ---------------------------------------------------------------- 6. mutation sanity
@@ -435,7 +442,8 @@ public class FuzzTests
                 }
 
                 return null;
-            });
+            }
+            );
         });
 
     // ---------------------------------------------------------------- helpers

@@ -1,5 +1,5 @@
-using ShadowDiff.Core.Paths;
 using ShadowDiff.Core.Diffing;
+using ShadowDiff.Core.Paths;
 using static ShadowDiff.Core.Tests.TestJson;
 
 namespace ShadowDiff.Core.Tests;

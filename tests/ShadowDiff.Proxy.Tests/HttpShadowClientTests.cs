@@ -93,7 +93,6 @@ public class HttpShadowClientTests
         Assert.True(response.Body.IsEmpty);
     }
 
-
     [Fact]
     public async Task No_content_response_advertising_a_huge_content_length_is_not_too_large()
     {
