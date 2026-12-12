@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
@@ -158,15 +159,19 @@ public sealed partial class ShadowTeeMiddleware
                 : PrimaryBodyState.Comparable;
 
             var request = context.Request;
+            var decodedPath = request.Path.Value ?? "/";
             var job = new ShadowJob(
                 request.Method,
-                request.Path.Value ?? "/",
+                decodedPath,
                 request.QueryString.Value ?? string.Empty,
                 ShadowHeaders.Capture(request.Headers),
                 requestBody,
                 context.Response.StatusCode,
                 bodyState == PrimaryBodyState.Comparable ? capture.Captured : ReadOnlyMemory<byte>.Empty,
-                bodyState);
+                bodyState)
+            {
+                EscapedPath = CaptureEscapedPath(context, decodedPath),
+            };
 
             _queue.TryEnqueue(job); // Drops are counted by the queue.
         }
@@ -176,6 +181,120 @@ public sealed partial class ShadowTeeMiddleware
         {
             LogTeeFailed(_logger, ex);
         }
+    }
+
+    private static string? CaptureEscapedPath(HttpContext context, string decodedPath)
+    {
+        var rawTarget = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
+        if (string.IsNullOrEmpty(rawTarget))
+        {
+            return null;
+        }
+
+        var rawPath = ExtractRawPath(rawTarget);
+        if (rawPath is null)
+        {
+            return null;
+        }
+
+        var pathBase = context.Request.PathBase;
+        if (pathBase.HasValue)
+        {
+            var escapedBase = pathBase.ToUriComponent();
+            if (!rawPath.StartsWith(escapedBase, StringComparison.OrdinalIgnoreCase)
+                || (rawPath.Length > escapedBase.Length && rawPath[escapedBase.Length] != '/'))
+            {
+                return null;
+            }
+
+            rawPath = rawPath.Length == escapedBase.Length ? "/" : rawPath[escapedBase.Length..];
+        }
+
+        return MatchesDecodedPath(rawPath, decodedPath) ? rawPath : null;
+    }
+
+    private static string? ExtractRawPath(string rawTarget)
+    {
+        var end = rawTarget.IndexOfAny(['?', '#']);
+        var targetWithoutQuery = end >= 0 ? rawTarget[..end] : rawTarget;
+        if (targetWithoutQuery.Length == 0)
+        {
+            return null;
+        }
+
+        if (targetWithoutQuery[0] == '/')
+        {
+            return targetWithoutQuery;
+        }
+
+        var schemeEnd = targetWithoutQuery.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd <= 0 || !Uri.CheckSchemeName(targetWithoutQuery[..schemeEnd]))
+        {
+            return null;
+        }
+
+        var pathStart = targetWithoutQuery.IndexOf('/', schemeEnd + 3);
+        return pathStart >= 0 ? targetWithoutQuery[pathStart..] : "/";
+    }
+
+    private static bool MatchesDecodedPath(string rawPath, string decodedPath)
+    {
+        if (!rawPath.Contains('%', StringComparison.Ordinal))
+        {
+            return string.Equals(rawPath, decodedPath, StringComparison.Ordinal);
+        }
+
+        if (string.Equals(UnescapePreservingEncodedSlashes(rawPath), decodedPath, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return string.Equals(Uri.UnescapeDataString(rawPath), decodedPath, StringComparison.Ordinal);
+    }
+
+    private static string UnescapePreservingEncodedSlashes(string rawPath)
+    {
+        StringBuilder? sb = null;
+        var segmentStart = 0;
+        for (var i = 0; i < rawPath.Length; i++)
+        {
+            if (rawPath[i] != '%' || i + 2 >= rawPath.Length)
+            {
+                continue;
+            }
+
+            if (!char.IsAsciiHexDigit(rawPath[i + 1]) || !char.IsAsciiHexDigit(rawPath[i + 2]))
+            {
+                continue;
+            }
+
+            if (rawPath[i + 1] == '2' && (rawPath[i + 2] is 'F' or 'f'))
+            {
+                sb ??= new StringBuilder(rawPath.Length);
+                if (i > segmentStart)
+                {
+                    sb.Append(Uri.UnescapeDataString(rawPath[segmentStart..i]));
+                }
+
+                sb.Append(rawPath, i, 3);
+                segmentStart = i + 3;
+            }
+
+            // Skip past the %XX triplet so sequences like %252F decode as % + 2F rather than %2F.
+            i += 2;
+        }
+
+        if (sb is null)
+        {
+            return Uri.UnescapeDataString(rawPath);
+        }
+
+        if (segmentStart < rawPath.Length)
+        {
+            sb.Append(Uri.UnescapeDataString(rawPath[segmentStart..]));
+        }
+
+        return sb.ToString();
     }
 
     private bool SafeShouldCapture(HttpResponse response)

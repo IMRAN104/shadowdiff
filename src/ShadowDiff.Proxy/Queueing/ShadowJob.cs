@@ -5,7 +5,7 @@ namespace ShadowDiff.Proxy.Queueing;
 /// owned by the job, so the job outlives the <see cref="HttpContext"/> it came from.
 /// </summary>
 /// <param name="Method">HTTP method (always idempotent; see <c>ShadowDiffOptions.IdempotentMethods</c>).</param>
-/// <param name="Path">Request path, without query string.</param>
+/// <param name="Path">Decoded request path, without query string (used for diagnostics and logs).</param>
 /// <param name="QueryString">Query string including the leading <c>?</c>, or empty.</param>
 /// <param name="Headers">Allow-listed request headers to forward (see <see cref="ShadowHeaders"/>).</param>
 /// <param name="RequestBody">Request body bytes (usually empty for idempotent methods).</param>
@@ -28,6 +28,12 @@ public sealed record ShadowJob(
     ReadOnlyMemory<byte> PrimaryBody,
     PrimaryBodyState PrimaryBodyState = PrimaryBodyState.Comparable)
 {
+    /// <summary>
+    /// Percent-encoded request path captured from the incoming HTTP request target for shadow replay,
+    /// or <see langword="null"/> when no raw target was captured.
+    /// </summary>
+    public string? EscapedPath { get; init; }
+
     public string PathAndQuery => Path + QueryString;
 }
 

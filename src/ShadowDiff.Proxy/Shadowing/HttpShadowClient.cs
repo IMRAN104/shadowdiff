@@ -81,8 +81,7 @@ public sealed partial class HttpShadowClient : IShadowClient
     private async Task<ShadowResponse> SendCoreAsync(ShadowJob job, CancellationToken cancellationToken)
     {
         // Concatenate rather than resolve, so a base path on ShadowBaseUrl is preserved.
-        // Re-encode the decoded path component so reserved characters (#, ?, spaces) stay in the path.
-        var encodedPath = new PathString(job.Path.StartsWith('/') ? job.Path : "/" + job.Path).ToUriComponent();
+        var encodedPath = EncodeReplayPath(job);
         using var request = new HttpRequestMessage(new HttpMethod(job.Method), new Uri(_baseUrl + encodedPath + job.QueryString, UriKind.Absolute));
         if (!job.RequestBody.IsEmpty)
         {
@@ -153,6 +152,24 @@ public sealed partial class HttpShadowClient : IShadowClient
                 (int)response.StatusCode, contentType, contentEncoding, ReadOnlyMemory<byte>.Empty,
                 BodyTooLarge: false, BodyReadFailed: true);
         }
+    }
+
+    private static string EncodeReplayPath(ShadowJob job)
+    {
+        if (!string.IsNullOrEmpty(job.EscapedPath))
+        {
+            var escaped = job.EscapedPath.StartsWith('/') ? job.EscapedPath : "/" + job.EscapedPath;
+            // ToUriComponent keeps existing %XX escapes while encoding stray reserved characters.
+            return new PathString(escaped).ToUriComponent();
+        }
+
+        var path = job.Path.StartsWith('/') ? job.Path : "/" + job.Path;
+        // Without a captured raw target, job.Path is decoded text; escape literal '%' first so
+        // ToUriComponent does not treat decoded %XX sequences as already percent-encoded.
+        var escapedPercents = path.Contains('%', StringComparison.Ordinal)
+            ? path.Replace("%", "%25", StringComparison.Ordinal)
+            : path;
+        return new PathString(escapedPercents).ToUriComponent();
     }
 
     private static async Task<(ReadOnlyMemory<byte> Body, bool TooLarge)> ReadCappedAsync(
