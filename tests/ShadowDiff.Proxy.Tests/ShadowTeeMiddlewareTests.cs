@@ -606,6 +606,138 @@ public class ShadowTeeMiddlewareTests
             && e.Exception is InvalidOperationException);
     }
 
+    [Fact]
+    public async Task Aborted_request_does_not_enqueue_a_job()
+    {
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/orders/7");
+        using var aborted = new CancellationTokenSource();
+        await aborted.CancelAsync();
+        context.RequestAborted = aborted.Token;
+        var middleware = Create(queue, ctx => WriteJson(ctx, OrderJson));
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(OrderJson, ResponseText(context));
+        Assert.Equal(0, queue.Count);
+        Assert.Equal(0, _metrics.Snapshot().ShadowJobsEnqueued);
+    }
+
+    [Fact]
+    public async Task TryEnqueue_failure_is_logged_and_swallowed_without_affecting_primary_response()
+    {
+        var logger = new CapturingLogger<ShadowTeeMiddleware>();
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/orders/7");
+        var middleware = new ShadowTeeMiddleware(
+            async ctx =>
+            {
+                await WriteJson(ctx, OrderJson);
+                // Replace request feature after response write so ShadowHeaders.Capture throws inside TryEnqueue.
+                ctx.Features.Set<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>(new ThrowingHeadersRequestFeature());
+            },
+            queue,
+            _metrics,
+            MsOptions.Create(new ShadowDiffOptions { ShadowBaseUrl = "http://shadow", MaxBodyBytes = 1024 }),
+            logger);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(OrderJson, ResponseText(context));
+        Assert.Equal(0, queue.Count);
+        Assert.Contains(logger.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning
+            && e.Exception is InvalidOperationException);
+    }
+
+    [Fact]
+    public async Task Sync_stream_reads_and_writes_capture_exact_cap_bodies()
+    {
+        var queue = new ShadowQueue(10, _metrics);
+        const string requestPayload = "1234567890";
+        const string responsePayload = "{\"k\":1234}";
+        var context = NewContext("GET", "/sync", requestBody: requestPayload);
+        string? seenRequest = null;
+        var middleware = Create(queue, ctx =>
+        {
+            var reqBuf = new byte[10];
+            var read = ctx.Request.Body.Read(reqBuf, 0, reqBuf.Length);
+            seenRequest = Encoding.UTF8.GetString(reqBuf, 0, read);
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = "application/json";
+            var respBytes = Encoding.UTF8.GetBytes(responsePayload);
+            ctx.Response.Body.Write(respBytes, 0, respBytes.Length);
+            return Task.CompletedTask;
+        }, maxBodyBytes: 10);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(requestPayload, seenRequest);
+        Assert.Equal(responsePayload, ResponseText(context));
+        Assert.True(queue.Reader.TryRead(out var job));
+        Assert.Equal(requestPayload, Encoding.UTF8.GetString(job!.RequestBody.Span));
+        Assert.Equal(responsePayload, Encoding.UTF8.GetString(job.PrimaryBody.Span));
+        Assert.Equal(PrimaryBodyState.Comparable, job.PrimaryBodyState);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Request_body_detection_feature_controls_request_stream_wrapping(bool canHaveBody)
+    {
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/feature");
+        context.Request.ContentLength = null;
+        context.Features.Set<Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature>(
+            new StubBodyDetectionFeature(canHaveBody));
+        var originalRequestBody = context.Request.Body;
+        Stream? seenRequestBody = null;
+        var middleware = Create(queue, async ctx =>
+        {
+            seenRequestBody = ctx.Request.Body;
+            if (canHaveBody)
+            {
+                await ctx.Request.Body.CopyToAsync(Stream.Null);
+            }
+
+            await WriteJson(ctx, "{}");
+        });
+
+        await middleware.InvokeAsync(context);
+
+        if (canHaveBody)
+        {
+            Assert.NotSame(originalRequestBody, seenRequestBody);
+        }
+        else
+        {
+            Assert.Same(originalRequestBody, seenRequestBody);
+        }
+
+        Assert.Equal(1, queue.Count);
+    }
+
+    private sealed class StubBodyDetectionFeature(bool canHaveBody) : Microsoft.AspNetCore.Http.Features.IHttpRequestBodyDetectionFeature
+    {
+        public bool CanHaveBody => canHaveBody;
+    }
+
+    private sealed class ThrowingHeadersRequestFeature : Microsoft.AspNetCore.Http.Features.IHttpRequestFeature
+    {
+        public string Protocol { get; set; } = "HTTP/1.1";
+        public string Scheme { get; set; } = "http";
+        public string Method { get; set; } = "GET";
+        public string PathBase { get; set; } = string.Empty;
+        public string Path { get; set; } = "/orders/7";
+        public string QueryString { get; set; } = string.Empty;
+        public string RawTarget { get; set; } = "/orders/7";
+        public IHeaderDictionary Headers
+        {
+            get => throw new InvalidOperationException("Simulated request header failure.");
+            set => throw new NotSupportedException();
+        }
+        public Stream Body { get; set; } = Stream.Null;
+    }
+
     private sealed class ThrowingHeadersResponseFeature : Microsoft.AspNetCore.Http.Features.IHttpResponseFeature
     {
         public int StatusCode { get; set; } = 200;

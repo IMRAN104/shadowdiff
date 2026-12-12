@@ -121,7 +121,9 @@ public class DiffRulesTests
     public void Null_pattern_lists_and_elements_are_rejected()
     {
         Assert.Throws<ArgumentNullException>(() => new DiffRules { IgnoredPaths = null! });
+        Assert.Throws<ArgumentNullException>(() => new DiffRules { RedactedPaths = null! });
         Assert.Throws<ArgumentException>(() => new DiffRules { OrderInsensitiveArrayPaths = [null!] });
+        Assert.Throws<ArgumentException>(() => new DiffRules { RedactedPaths = [null!] });
     }
 
     [Fact]

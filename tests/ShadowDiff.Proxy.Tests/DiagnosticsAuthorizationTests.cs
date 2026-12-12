@@ -113,4 +113,26 @@ public class DiagnosticsAuthorizationTests
         Assert.False(DiagnosticsAuthorization.IsAuthorized(context.Request, Key));
         Assert.False(DiagnosticsAuthorization.ContainsCredential(context.Request, Key));
     }
+
+    [Fact]
+    public void Multi_value_and_comma_headers_with_empty_entries_and_extra_spaces_are_handled_safely()
+    {
+        var diag = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"ops:{Key}"));
+        var other = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("ops:other"));
+
+        var emptyThenDiag = new DefaultHttpContext();
+        emptyThenDiag.Request.Headers.Authorization = new StringValues(["", null, "  " + diag + "  "]);
+        Assert.False(DiagnosticsAuthorization.IsAuthorized(emptyThenDiag.Request, Key));
+        Assert.True(DiagnosticsAuthorization.ContainsCredential(emptyThenDiag.Request, Key));
+
+        var commaNoMatch = new DefaultHttpContext();
+        commaNoMatch.Request.Headers.Authorization = $"{other}, Bearer something";
+        Assert.False(DiagnosticsAuthorization.IsAuthorized(commaNoMatch.Request, Key));
+        Assert.False(DiagnosticsAuthorization.ContainsCredential(commaNoMatch.Request, Key));
+
+        var leadingSpaceSingle = new DefaultHttpContext();
+        leadingSpaceSingle.Request.Headers.Authorization = " " + diag;
+        Assert.False(DiagnosticsAuthorization.IsAuthorized(leadingSpaceSingle.Request, Key));
+        Assert.True(DiagnosticsAuthorization.ContainsCredential(leadingSpaceSingle.Request, Key));
+    }
 }

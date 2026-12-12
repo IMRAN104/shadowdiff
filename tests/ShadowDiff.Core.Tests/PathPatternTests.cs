@@ -106,4 +106,14 @@ public class PathPatternTests
     [Fact]
     public void ParseAll_throws_on_first_invalid_pattern() =>
         Assert.Throws<FormatException>(() => PathPattern.ParseAll(["$.ok", "bad"]));
+
+    [Fact]
+    public void TryParse_rejects_trailing_escape_in_quoted_property_and_succeeds_for_valid_pattern()
+    {
+        Assert.False(PathPattern.TryParse("$['unterminated\\", out var bad));
+        Assert.Null(bad);
+
+        Assert.True(PathPattern.TryParse("$.items[*].id", out var good));
+        Assert.Equal("$.items[*].id", good.Pattern);
+    }
 }

@@ -245,6 +245,35 @@ public class HttpShadowClientTests
     }
 
     [Fact]
+    public async Task Response_content_encoding_is_preserved_and_unparseable_request_content_type_is_ignored()
+    {
+        HttpRequestMessage? captured = null;
+        var handler = new CapturingHandler((req, _) =>
+        {
+            captured = req;
+            var content = new ByteArrayContent([0x1f, 0x8b]);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            content.Headers.ContentEncoding.Add("gzip");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        });
+        var client = CreateClient(handler, TimeSpan.FromSeconds(30));
+        var job = new ShadowJob(
+            "GET",
+            "/orders/1",
+            string.Empty,
+            [new KeyValuePair<string, string>("Content-Type", "not a valid media type///")],
+            """{"a":1}"""u8.ToArray(),
+            200,
+            "{}"u8.ToArray());
+
+        var response = await client.SendAsync(job, CancellationToken.None);
+
+        Assert.Equal("gzip", response.ContentEncoding);
+        Assert.NotNull(captured?.Content);
+        Assert.Null(captured!.Content!.Headers.ContentType);
+    }
+
+    [Fact]
     public async Task Head_response_advertising_a_huge_content_length_is_not_too_large_and_has_an_empty_body()
     {
         var client = CreateClient(new StubHandler(_ =>

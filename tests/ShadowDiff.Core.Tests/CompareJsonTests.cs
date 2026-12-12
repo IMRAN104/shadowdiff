@@ -173,6 +173,52 @@ public class CompareJsonTests
     }
 
     [Fact]
+    public void Lone_surrogate_property_name_is_a_parse_error_not_a_throw()
+    {
+        var result = JsonDiffEngine.CompareJson("""{"\uD800":1}""", """{"a":1}""");
+
+        Assert.False(result.Compared);
+        Assert.NotNull(result.PrimaryParseError);
+        Assert.Null(result.ShadowParseError);
+        Assert.Empty(result.Diffs);
+    }
+
+    [Fact]
+    public void Lone_surrogate_with_escapes_and_valid_surrogate_pair_round_trips_in_diff_examples()
+    {
+        // Exercises DecodeStringLiteral escape branches and EncodeWith mixed valid-pair + lone-surrogate runs.
+        const string primary = "{\"s\":\"a\\\"\\\\\\/\\b\\f\\n\\r\\t😀\\uD800z\"}";
+        const string shadow = "{\"s\":\"other\"}";
+
+        var result = JsonDiffEngine.CompareJson(primary, shadow);
+
+        Assert.True(result.Compared);
+        var diff = Assert.Single(result.Diffs);
+        Assert.Equal("$.s", diff.Path);
+        Assert.Equal(DiffKind.ValueMismatch, diff.Kind);
+        Assert.Contains("\\uD83D\\uDE00", diff.PrimaryValue, StringComparison.Ordinal);
+        Assert.Contains("\\uD800", diff.PrimaryValue, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Deep_subtree_in_example_renders_too_deep_sentinel()
+    {
+        JsonNode current = JsonValue.Create(1);
+        for (var i = 0; i < 6; i++)
+        {
+            current = new JsonArray(current);
+        }
+
+        var rules = new DiffRules { MaxDepth = 3 };
+        var diff = Assert.Single(JsonDiffEngine.Compare(current, JsonValue.Create("x"), rules));
+
+        Assert.Equal("$", diff.Path);
+        Assert.Equal(DiffKind.TypeMismatch, diff.Kind);
+        Assert.Equal("<value too deep to display>", diff.PrimaryValue);
+        Assert.Equal("\"x\"", diff.ShadowValue);
+    }
+
+    [Fact]
     public void Lone_surrogate_escapes_with_different_casing_denote_the_same_code_unit()
     {
         // \uD800 and \ud800 are the same code unit spelled two ways; both must decode to it.

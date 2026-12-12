@@ -297,6 +297,24 @@ public class InMemoryDiffStoreTests
         await reader;
     }
 
+    [Fact]
+    public void Constructor_and_record_guard_invalid_arguments_and_equal_timestamp_updates_latest_example()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new InMemoryDiffStore(0, 10));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new InMemoryDiffStore(10, 0));
+
+        var store = RetainingStore();
+        Assert.Throws<ArgumentNullException>(() => store.Record("GET", "/a", null!, T0));
+
+        store.Record("GET", "/a", [Total("1", "2")], T0);
+        store.Record("GET", "/a", [Total("3", "4")], T0);
+
+        var diff = Assert.Single(Assert.Single(store.GetSnapshot().Endpoints).Diffs);
+        Assert.Equal(2, diff.Count);
+        Assert.Equal("3", diff.ExamplePrimary);
+        Assert.Equal("4", diff.ExampleShadow);
+    }
+
     private static JsonDiff Total(string primary, string shadow) => new("$.total", DiffKind.ValueMismatch, primary, shadow);
 
     private static InMemoryDiffStore RetainingStore() =>

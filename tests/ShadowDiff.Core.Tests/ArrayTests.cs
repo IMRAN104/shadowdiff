@@ -352,6 +352,39 @@ public class ArrayTests
             DiffRules.Create(orderInsensitiveArrayPaths: ["$", "$[*]"])));
 
     [Fact]
+    public void Nested_order_insensitive_array_mismatch_and_ignored_shadow_properties_behave_consistently()
+    {
+        // Exercises stopOnFirstFailure at tolerance 0, ignored elements inside unordered arrays,
+        // and shadow-only properties inside tolerant unordered object matching.
+        var nestedMismatch = Diff(
+            "[[1,2],[3,4]]",
+            "[[1,9],[3,4]]",
+            DiffRules.Create(orderInsensitiveArrayPaths: ["$", "$[*]"], numericTolerance: 0.1m));
+        Assert.Equal(new JsonDiff("$[0][1]", DiffKind.ValueMismatch, "2", "9"), Assert.Single(nestedMismatch));
+
+        var shadowIgnored = Diff(
+            """[{"v":1.0},{"v":2.0}]""",
+            """[{"v":2.05,"noise":"x"},{"v":1.05,"noise":"y"}]""",
+            DiffRules.Create(
+                ignoredPaths: ["$[*].noise"],
+                orderInsensitiveArrayPaths: ["$"],
+                numericTolerance: 0.1m));
+        Assert.Empty(shadowIgnored);
+
+        var shadowExtraUnignored = Diff(
+            """[{"v":1.0}]""",
+            """[{"v":1.05,"extra":1}]""",
+            DiffRules.Create(orderInsensitiveArrayPaths: ["$"], numericTolerance: 0.1m));
+        Assert.Equal(new JsonDiff("$[0].extra", DiffKind.ExtraInShadow, null, "1"), Assert.Single(shadowExtraUnignored));
+
+        var ignoredElement = Diff(
+            "[1,2]",
+            "[9,8]",
+            DiffRules.Create(ignoredPaths: ["$[*]"], orderInsensitiveArrayPaths: ["$"]));
+        Assert.Empty(ignoredElement);
+    }
+
+    [Fact]
     public void Order_insensitive_tolerance_matching_charges_every_candidate_examination()
     {
         // primary[i] = 10i+3 is within tolerance of shadow[j] = -10j iff i + j <= n - 2: distinct canonical forms, no

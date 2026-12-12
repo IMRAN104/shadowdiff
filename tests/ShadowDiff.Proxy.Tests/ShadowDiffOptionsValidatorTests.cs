@@ -243,5 +243,31 @@ public class ShadowDiffOptionsValidatorTests
         Assert.Throws<NotSupportedException>(() => ((IList<string>)ShadowDiffOptions.IdempotentMethods)[0] = "POST");
     }
 
+    [Fact]
+    public void Exact_max_boundaries_and_lowercase_idempotent_methods_pass_validation()
+    {
+        var options = Valid();
+        options.QueueCapacity = ShadowDiffOptionsValidator.MaxQueueCapacity;
+        options.MaxBodyBytes = ShadowDiffOptionsValidator.MaxBodyLimit;
+        options.ShadowTimeout = ShadowDiffOptionsValidator.MaxTimeout;
+        options.ShadowedMethods = ["get", "head", "options"];
+
+        Assert.True(_validator.Validate(null, options).Succeeded);
+    }
+
+    [Fact]
+    public void Null_shadow_base_url_and_whitespace_shadowed_method_fail_validation()
+    {
+        var options = Valid();
+        options.ShadowBaseUrl = null!;
+        options.ShadowedMethods = ["GET", "   "];
+
+        var result = _validator.Validate(null, options);
+
+        Assert.True(result.Failed);
+        Assert.Contains("ShadowBaseUrl", result.FailureMessage, StringComparison.Ordinal);
+        Assert.Contains("(empty)", result.FailureMessage, StringComparison.Ordinal);
+    }
+
     private static ShadowDiffOptions Valid() => new() { ShadowBaseUrl = "http://localhost:8082/" };
 }
