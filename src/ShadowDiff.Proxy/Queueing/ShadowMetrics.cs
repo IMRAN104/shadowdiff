@@ -34,6 +34,7 @@ public sealed class ShadowMetrics
     /// <summary>Jobs where the shadow was called and the responses compared to completion.</summary>
     public void Completed(int diffCount)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(diffCount);
         Interlocked.Increment(ref _completed);
         Interlocked.Add(ref _totalDiffs, diffCount);
     }
@@ -44,6 +45,7 @@ public sealed class ShadowMetrics
     /// </summary>
     public void Truncated(int diffCount)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(diffCount);
         Interlocked.Increment(ref _truncated);
         Interlocked.Add(ref _totalDiffs, diffCount);
     }

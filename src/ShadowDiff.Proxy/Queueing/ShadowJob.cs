@@ -10,12 +10,10 @@ namespace ShadowDiff.Proxy.Queueing;
 /// <param name="Headers">Allow-listed request headers to forward (see <see cref="ShadowHeaders"/>).</param>
 /// <param name="RequestBody">Request body bytes (usually empty for idempotent methods).</param>
 /// <param name="PrimaryStatusCode">Status code the legacy service returned.</param>
-/// <param name="PrimaryContentType">Content-Type the legacy service returned, if any.</param>
 /// <param name="PrimaryBody">
 /// Response body the legacy service returned; empty unless <paramref name="PrimaryBodyState"/> is
 /// <see cref="Queueing.PrimaryBodyState.Comparable"/>.
 /// </param>
-/// <param name="CapturedAt">When the primary response completed.</param>
 /// <param name="PrimaryBodyState">
 /// Whether the primary body was captured for comparison. Non-comparable jobs still carry the primary status so
 /// the worker can compare statuses (a status mismatch is always recorded).
@@ -27,9 +25,7 @@ public sealed record ShadowJob(
     IReadOnlyList<KeyValuePair<string, string>> Headers,
     ReadOnlyMemory<byte> RequestBody,
     int PrimaryStatusCode,
-    string? PrimaryContentType,
     ReadOnlyMemory<byte> PrimaryBody,
-    DateTimeOffset CapturedAt,
     PrimaryBodyState PrimaryBodyState = PrimaryBodyState.Comparable)
 {
     public string PathAndQuery => Path + QueryString;

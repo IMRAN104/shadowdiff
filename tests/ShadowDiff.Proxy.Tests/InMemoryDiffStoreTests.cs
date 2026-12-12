@@ -263,6 +263,40 @@ public class InMemoryDiffStoreTests
         Assert.Equal(2, Assert.Single(endpointAfter.Diffs).Count);
     }
 
+    [Fact]
+    public async Task Concurrent_snapshots_never_expose_zero_count_aggregates()
+    {
+        var store = new InMemoryDiffStore(maxEndpoints: 100, maxDiffKeysPerEndpoint: 1000);
+        using var cts = new CancellationTokenSource();
+        var writer = Task.Run(() =>
+        {
+            for (var i = 0; i < 500; i++)
+            {
+                store.Record("GET", "/orders/1", [new JsonDiff($"$.f{i}", DiffKind.ValueMismatch, "1", "2")], T0.AddSeconds(i));
+            }
+        });
+        var reader = Task.Run(() =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                foreach (var endpoint in store.GetSnapshot().Endpoints)
+                {
+                    foreach (var diff in endpoint.Diffs)
+                    {
+                        Assert.True(diff.Count > 0, $"Saw zero-count aggregate for {diff.Path}");
+                        Assert.True(diff.FirstSeen > DateTimeOffset.MinValue);
+                        Assert.True(diff.LastSeen < DateTimeOffset.MaxValue);
+                        Assert.True(diff.FirstSeen <= diff.LastSeen);
+                    }
+                }
+            }
+        });
+
+        await writer;
+        await cts.CancelAsync();
+        await reader;
+    }
+
     private static JsonDiff Total(string primary, string shadow) => new("$.total", DiffKind.ValueMismatch, primary, shadow);
 
     private static InMemoryDiffStore RetainingStore() =>

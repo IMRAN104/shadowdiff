@@ -206,9 +206,7 @@ public class HttpShadowClientTests
             ],
             """{"filter":true}"""u8.ToArray(),
             200,
-            "application/json",
-            "{}"u8.ToArray(),
-            TestJobs.Epoch);
+            "{}"u8.ToArray());
 
         await client.SendAsync(job, CancellationToken.None);
 

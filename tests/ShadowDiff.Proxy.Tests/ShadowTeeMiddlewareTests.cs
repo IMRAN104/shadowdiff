@@ -2,7 +2,6 @@ using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Primitives;
-using Microsoft.Extensions.Time.Testing;
 using Microsoft.Net.Http.Headers;
 using ShadowDiff.Proxy.Capture;
 using ShadowDiff.Proxy.Options;
@@ -16,7 +15,6 @@ public class ShadowTeeMiddlewareTests
     private const string OrderJson = """{"id":7,"total":42.75}""";
 
     private readonly ShadowMetrics _metrics = new();
-    private readonly FakeTimeProvider _time = new(TestJobs.Epoch);
 
     [Theory]
     [InlineData("POST")]
@@ -64,10 +62,8 @@ public class ShadowTeeMiddlewareTests
         Assert.Equal("/orders/7", job.Path);
         Assert.Equal("?expand=items", job.QueryString);
         Assert.Equal(200, job.PrimaryStatusCode);
-        Assert.Equal("application/json", job.PrimaryContentType);
         Assert.Equal(OrderJson, Encoding.UTF8.GetString(job.PrimaryBody.Span));
         Assert.Equal(PrimaryBodyState.Comparable, job.PrimaryBodyState);
-        Assert.Equal(TestJobs.Epoch, job.CapturedAt);
         Assert.Contains(job.Headers, h => h.Key == "Accept" && h.Value == "application/json");
         Assert.DoesNotContain(job.Headers, h => h.Key is "Authorization" or "Cookie");
         Assert.Equal(1, _metrics.Snapshot().ShadowJobsEnqueued);
@@ -257,7 +253,7 @@ public class ShadowTeeMiddlewareTests
     [InlineData("", false)]
     public void Json_content_type_detection(string? contentType, bool expected)
     {
-        Assert.Equal(expected, ShadowTeeMiddleware.IsJsonContentType(contentType));
+        Assert.Equal(expected, ResponseComparability.IsJsonContentType(contentType));
     }
 
     [Fact]
@@ -689,7 +685,6 @@ public class ShadowTeeMiddlewareTests
                 ShadowedMethods = methods ?? [],
                 DiagnosticsKey = diagnosticsKey,
             }),
-            _time,
             NullLogger<ShadowTeeMiddleware>.Instance);
 
     private static DefaultHttpContext NewContext(string method, string path, string query = "", string? requestBody = null)

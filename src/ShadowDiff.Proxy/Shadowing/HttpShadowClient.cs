@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 using ShadowDiff.Proxy.Options;
 using ShadowDiff.Proxy.Queueing;
 
@@ -87,9 +88,9 @@ public sealed partial class HttpShadowClient : IShadowClient
 
         foreach (var (name, value) in job.Headers)
         {
-            if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+            if (name.Equals(HeaderNames.ContentType, StringComparison.OrdinalIgnoreCase))
             {
-                if (request.Content is not null && MediaTypeHeaderValue.TryParse(value, out var mediaType))
+                if (request.Content is not null && System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(value, out var mediaType))
                 {
                     request.Content.Headers.ContentType = mediaType;
                 }

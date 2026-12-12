@@ -26,7 +26,6 @@ public sealed partial class ShadowTeeMiddleware
     private readonly RequestDelegate _next;
     private readonly ShadowQueue _queue;
     private readonly ShadowMetrics _metrics;
-    private readonly TimeProvider _time;
     private readonly ILogger<ShadowTeeMiddleware> _logger;
     private readonly int _maxBodyBytes;
     private readonly IReadOnlySet<string> _shadowedMethods;
@@ -37,20 +36,17 @@ public sealed partial class ShadowTeeMiddleware
         ShadowQueue queue,
         ShadowMetrics metrics,
         IOptions<ShadowDiffOptions> options,
-        TimeProvider time,
         ILogger<ShadowTeeMiddleware> logger)
     {
         ArgumentNullException.ThrowIfNull(next);
         ArgumentNullException.ThrowIfNull(queue);
         ArgumentNullException.ThrowIfNull(metrics);
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(time);
         ArgumentNullException.ThrowIfNull(logger);
         var value = options.Value ?? throw new ArgumentNullException(nameof(options));
         _next = next;
         _queue = queue;
         _metrics = metrics;
-        _time = time;
         _logger = logger;
         _maxBodyBytes = value.MaxBodyBytes;
         _shadowedMethods = value.EffectiveShadowedMethods;
@@ -96,7 +92,7 @@ public sealed partial class ShadowTeeMiddleware
             : null;
         var response = context.Response;
         var originalBody = response.Body;
-        var capture = new CapturingStream(originalBody, _maxBodyBytes, () => IsComparableJson(response));
+        var capture = new CapturingStream(originalBody, _maxBodyBytes, () => ResponseComparability.IsComparableJson(response));
         if (requestCapture is not null)
         {
             request.Body = requestCapture;
@@ -169,9 +165,7 @@ public sealed partial class ShadowTeeMiddleware
                 ShadowHeaders.Capture(request.Headers),
                 requestBody,
                 context.Response.StatusCode,
-                context.Response.ContentType,
                 bodyState == PrimaryBodyState.Comparable ? capture.Captured : ReadOnlyMemory<byte>.Empty,
-                _time.GetUtcNow(),
                 bodyState);
 
             _queue.TryEnqueue(job); // Drops are counted by the queue.
@@ -182,30 +176,6 @@ public sealed partial class ShadowTeeMiddleware
         {
             LogTeeFailed(_logger, ex);
         }
-    }
-
-    internal static bool IsComparableJson(HttpResponse response)
-    {
-        var encoding = response.Headers.ContentEncoding.ToString();
-        if (encoding.Length > 0 && !encoding.Equals("identity", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        return IsJsonContentType(response.ContentType);
-    }
-
-    internal static bool IsJsonContentType(string? contentType)
-    {
-        if (!MediaTypeHeaderValue.TryParse(contentType, out var media))
-        {
-            return false;
-        }
-
-        var type = media.MediaType;
-        return type.Equals("application/json", StringComparison.OrdinalIgnoreCase)
-            || (type.StartsWith("application/", StringComparison.OrdinalIgnoreCase)
-                && type.EndsWith("+json", StringComparison.OrdinalIgnoreCase));
     }
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "Shadow tee failed; primary response unaffected.")]

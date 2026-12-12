@@ -17,9 +17,7 @@ internal static class TestJobs
         [],
         ReadOnlyMemory<byte>.Empty,
         status,
-        "application/json",
-        Encoding.UTF8.GetBytes(body),
-        Epoch);
+        Encoding.UTF8.GetBytes(body));
 
     /// <summary>A job whose primary body was not captured for comparison (status-only job).</summary>
     public static ShadowJob StatusOnly(PrimaryBodyState state, int status = 200, string path = "/orders/1") => new(
@@ -29,9 +27,7 @@ internal static class TestJobs
         [],
         ReadOnlyMemory<byte>.Empty,
         status,
-        state == PrimaryBodyState.NotJson ? "text/html" : "application/json",
         ReadOnlyMemory<byte>.Empty,
-        Epoch,
         state);
 
     public static ShadowResponse Json(string body, int status = 200) =>

@@ -139,6 +139,7 @@ public sealed class InMemoryDiffStore : IDiffStore
         {
             var diffs = _diffs
                 .Select(kv => kv.Value.Snapshot(kv.Key.Path, kv.Key.Kind))
+                .Where(d => d.Count > 0)
                 .OrderByDescending(d => d.Count)
                 .ThenBy(d => d.Path, StringComparer.Ordinal)
                 .ThenBy(d => d.Kind)

@@ -149,4 +149,15 @@ public class ShadowQueueTests
         Assert.Equal(2, metrics.Snapshot().ShadowJobsEnqueued);
         Assert.Equal(0, metrics.Snapshot().Dropped);
     }
+
+    [Fact]
+    public void Metrics_reject_negative_diff_counts()
+    {
+        var metrics = new ShadowMetrics();
+        Assert.Throws<ArgumentOutOfRangeException>(() => metrics.Completed(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => metrics.Truncated(-1));
+        Assert.Equal(0, metrics.Snapshot().Completed);
+        Assert.Equal(0, metrics.Snapshot().Truncated);
+        Assert.Equal(0, metrics.Snapshot().TotalDiffs);
+    }
 }

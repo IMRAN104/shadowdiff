@@ -1,5 +1,4 @@
 using ShadowDiff.Core.Diffing;
-using ShadowDiff.Proxy.Capture;
 using ShadowDiff.Proxy.Queueing;
 using ShadowDiff.Proxy.Storage;
 
@@ -119,27 +118,18 @@ public sealed partial class ShadowWorker : BackgroundService
             // The shadow body never arrived, so no body outcome exists. For a status-only
             // job the skip outcome was already determined by the primary's body state;
             // otherwise the job failed — the bodies cannot be compared.
-            if (job.PrimaryBodyState == PrimaryBodyState.NotJson)
+            if (!TrySkipForPrimaryBodyState(job.PrimaryBodyState))
             {
-                _metrics.SkippedNonJson();
-                return;
+                _metrics.Failed();
             }
 
-            if (job.PrimaryBodyState == PrimaryBodyState.TooLarge)
-            {
-                _metrics.SkippedOversize();
-                return;
-            }
-
-            _metrics.Failed();
             return;
         }
-        else if (job.PrimaryBodyState == PrimaryBodyState.NotJson)
+        else if (TrySkipForPrimaryBodyState(job.PrimaryBodyState))
         {
-            _metrics.SkippedNonJson();
             return;
         }
-        else if (job.PrimaryBodyState == PrimaryBodyState.TooLarge || shadow.BodyTooLarge)
+        else if (shadow.BodyTooLarge)
         {
             _metrics.SkippedOversize();
             return;
@@ -148,8 +138,7 @@ public sealed partial class ShadowWorker : BackgroundService
         {
             diffs = [];
         }
-        else if (!IsIdentityEncoded(shadow.ContentEncoding)
-            || !ShadowTeeMiddleware.IsJsonContentType(shadow.ContentType))
+        else if (!ResponseComparability.IsComparableJson(shadow.ContentType, shadow.ContentEncoding))
         {
             _metrics.SkippedNonJson();
             return;
@@ -174,18 +163,31 @@ public sealed partial class ShadowWorker : BackgroundService
         // as well. The counter increments themselves are Interlocked operations, which do
         // not allocate or throw, so no ordinary exception can split the pair.
         _store.Record(job.Method, job.Path, diffs, _time.GetUtcNow());
+        var realDiffCount = diffs.Count(static d => d.Kind != DiffKind.ComparisonTruncated);
         if (truncated)
         {
-            _metrics.Truncated(diffs.Count - 1); // the marker is not a difference
+            _metrics.Truncated(realDiffCount);
         }
         else
         {
-            _metrics.Completed(diffs.Count);
+            _metrics.Completed(realDiffCount);
         }
     }
 
-    private static bool IsIdentityEncoded(string? encoding) =>
-        string.IsNullOrEmpty(encoding) || encoding.Equals("identity", StringComparison.OrdinalIgnoreCase);
+    private bool TrySkipForPrimaryBodyState(PrimaryBodyState state)
+    {
+        switch (state)
+        {
+            case PrimaryBodyState.NotJson:
+                _metrics.SkippedNonJson();
+                return true;
+            case PrimaryBodyState.TooLarge:
+                _metrics.SkippedOversize();
+                return true;
+            default:
+                return false;
+        }
+    }
 
     // Log templates bind the path only, never the query string: queries carry credentials
     // (api keys, signed tokens) and logs are not a credential store.

@@ -25,13 +25,12 @@ public class ConstructorGuardTests
     public void ShadowTeeMiddleware_guards_all_parameters_and_options_value()
     {
         var logger = NullLogger<ShadowTeeMiddleware>.Instance;
-        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(null!, Queue, Metrics, Options, TimeProvider.System, logger));
-        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, null!, Metrics, Options, TimeProvider.System, logger));
-        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, Queue, null!, Options, TimeProvider.System, logger));
-        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, Queue, Metrics, null!, TimeProvider.System, logger));
-        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, Queue, Metrics, new NullValueOptions(), TimeProvider.System, logger));
-        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, Queue, Metrics, Options, null!, logger));
-        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, Queue, Metrics, Options, TimeProvider.System, null!));
+        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(null!, Queue, Metrics, Options, logger));
+        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, null!, Metrics, Options, logger));
+        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, Queue, null!, Options, logger));
+        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, Queue, Metrics, null!, logger));
+        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, Queue, Metrics, new NullValueOptions(), logger));
+        Assert.Throws<ArgumentNullException>(() => new ShadowTeeMiddleware(Next, Queue, Metrics, Options, null!));
     }
 
     [Fact]
