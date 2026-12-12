@@ -33,6 +33,7 @@ public class ServiceRegistrationTests
         Assert.Equal(expected, snapshot.ExamplesRetained);
         var diff = Assert.Single(Assert.Single(snapshot.Endpoints).Diffs);
         Assert.Equal(expected ? "\"alice@example.com\"" : null, diff.ExamplePrimary);
+        Assert.Equal(expected ? "\"b\"" : null, diff.ExampleShadow);
     }
 
     [Fact]

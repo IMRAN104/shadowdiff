@@ -115,22 +115,36 @@ public class ShadowDiffOptionsValidatorTests
     }
 
     [Fact]
-    public void Body_cap_and_timeout_must_be_positive()
+    public void Body_cap_and_timeout_must_be_within_bounds()
     {
-        var options = Valid();
-        options.MaxBodyBytes = 0;
-        options.ShadowTimeout = TimeSpan.Zero;
+        var low = Valid();
+        low.MaxBodyBytes = 0;
+        low.ShadowTimeout = TimeSpan.Zero;
+        Assert.Equal(2, _validator.Validate(null, low).Failures!.Count());
 
-        var result = _validator.Validate(null, options);
+        var high = Valid();
+        high.MaxBodyBytes = ShadowDiffOptionsValidator.MaxBodyLimit + 1;
+        high.ShadowTimeout = ShadowDiffOptionsValidator.MaxTimeout + TimeSpan.FromTicks(1);
+        Assert.Equal(2, _validator.Validate(null, high).Failures!.Count());
 
-        Assert.Equal(2, result.Failures!.Count());
+        var negative = Valid();
+        negative.ShadowTimeout = TimeSpan.FromSeconds(-1);
+        Assert.True(_validator.Validate(null, negative).Failed);
     }
 
     [Fact]
-    public void Invalid_rules_are_reported()
+    public void Invalid_path_pattern_is_reported()
     {
         var options = Valid();
         options.IgnoredPaths = ["meta.timestamp"]; // missing leading $
+
+        Assert.True(_validator.Validate(null, options).Failed);
+    }
+
+    [Fact]
+    public void Negative_numeric_tolerance_is_reported()
+    {
+        var options = Valid();
         options.NumericTolerance = -1;
 
         Assert.True(_validator.Validate(null, options).Failed);

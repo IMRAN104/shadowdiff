@@ -27,8 +27,13 @@ public sealed partial class HttpShadowClient : IShadowClient
     private readonly int _maxBodyBytes;
     private readonly TimeSpan _timeout;
     private readonly ILogger<HttpShadowClient> _logger;
+    private readonly TimeProvider _time;
 
-    public HttpShadowClient(IHttpClientFactory factory, IOptions<ShadowDiffOptions> options, ILogger<HttpShadowClient> logger)
+    public HttpShadowClient(
+        IHttpClientFactory factory,
+        IOptions<ShadowDiffOptions> options,
+        ILogger<HttpShadowClient> logger,
+        TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(factory);
         ArgumentNullException.ThrowIfNull(options);
@@ -39,19 +44,20 @@ public sealed partial class HttpShadowClient : IShadowClient
         _maxBodyBytes = value.MaxBodyBytes;
         _timeout = value.ShadowTimeout;
         _logger = logger;
+        _time = time ?? TimeProvider.System;
     }
 
     public async Task<ShadowResponse> SendAsync(ShadowJob job, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(job);
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(_timeout);
+        using var timer = new CancellationTokenSource(_timeout, _time);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         try
         {
             return await SendCoreAsync(job, deadline.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (timer.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"Shadow exchange did not complete within ShadowTimeout {_timeout}.", ex);
         }

@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using ShadowDiff.Proxy.Options;
+using ShadowDiff.Proxy.Queueing;
 using ShadowDiff.Proxy.Shadowing;
 
 namespace ShadowDiff.Proxy.Tests;
@@ -20,30 +23,49 @@ public class HttpShadowClientTests
     [Fact]
     public async Task Body_stalling_after_headers_times_out_at_the_configured_shadow_timeout()
     {
-        var client = CreateClient(new StubHandler(StallingBodyResponse), ShortTimeout);
+        var time = new FakeTimeProvider();
+        var bodyReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = CreateClient(new StubHandler(_ =>
+        {
+            var content = new StreamContent(new BlockingStream(bodyReadStarted));
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }), ShortTimeout, time: time);
 
-        var stopwatch = Stopwatch.StartNew();
-        var ex = await Assert.ThrowsAsync<TimeoutException>(() => client.SendAsync(TestJobs.Get(), CancellationToken.None));
-        stopwatch.Stop();
+        var sendTask = client.SendAsync(TestJobs.Get(), CancellationToken.None);
+        await bodyReadStarted.Task.WaitAsync(WellUnderStall);
 
-        Assert.True(stopwatch.Elapsed < WellUnderStall, $"Took {stopwatch.Elapsed}, expected about {ShortTimeout}.");
+        time.Advance(ShortTimeout - TimeSpan.FromMilliseconds(1));
+        await Task.Yield();
+        Assert.False(sendTask.IsCompleted);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => sendTask.WaitAsync(WellUnderStall));
         Assert.Contains(ShortTimeout.ToString(), ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task Send_stalling_before_headers_times_out_at_the_configured_shadow_timeout()
     {
+        var time = new FakeTimeProvider();
+        var sendStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var client = CreateClient(new StubHandler(async ct =>
         {
-            await Task.Delay(Stall, ct);
+            sendStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
             return new HttpResponseMessage(HttpStatusCode.OK);
-        }), ShortTimeout);
+        }), ShortTimeout, time: time);
 
-        var stopwatch = Stopwatch.StartNew();
-        await Assert.ThrowsAsync<TimeoutException>(() => client.SendAsync(TestJobs.Get(), CancellationToken.None));
-        stopwatch.Stop();
+        var sendTask = client.SendAsync(TestJobs.Get(), CancellationToken.None);
+        await sendStarted.Task.WaitAsync(WellUnderStall);
 
-        Assert.True(stopwatch.Elapsed < WellUnderStall, $"Took {stopwatch.Elapsed}, expected about {ShortTimeout}.");
+        time.Advance(ShortTimeout - TimeSpan.FromMilliseconds(1));
+        await Task.Yield();
+        Assert.False(sendTask.IsCompleted);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => sendTask.WaitAsync(WellUnderStall));
+        Assert.Contains(ShortTimeout.ToString(), ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -71,8 +93,104 @@ public class HttpShadowClientTests
         var response = await client.SendAsync(TestJobs.Get(), CancellationToken.None);
 
         Assert.Equal(200, response.StatusCode);
-        Assert.Equal("""{"id":1}""", System.Text.Encoding.UTF8.GetString(response.Body.Span));
+        Assert.Equal("""{"id":1}""", Encoding.UTF8.GetString(response.Body.Span));
         Assert.False(response.BodyTooLarge);
+    }
+
+    [Fact]
+    public async Task Advertised_content_length_above_cap_returns_body_too_large_without_reading_stream()
+    {
+        var client = CreateClient(new StubHandler(_ =>
+        {
+            var content = new StreamContent(new ThrowingStream());
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            content.Headers.ContentLength = 100;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }), TimeSpan.FromSeconds(30), maxBodyBytes: 10);
+
+        var response = await client.SendAsync(TestJobs.Get(), CancellationToken.None);
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.True(response.BodyTooLarge);
+        Assert.False(response.BodyReadFailed);
+        Assert.True(response.Body.IsEmpty);
+    }
+
+    [Fact]
+    public async Task Streamed_body_exceeding_cap_returns_body_too_large()
+    {
+        var client = CreateClient(new StubHandler(_ =>
+        {
+            var content = new StreamContent(new MemoryStream(new byte[25]));
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }), TimeSpan.FromSeconds(30), maxBodyBytes: 10);
+
+        var response = await client.SendAsync(TestJobs.Get(), CancellationToken.None);
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.True(response.BodyTooLarge);
+        Assert.False(response.BodyReadFailed);
+        Assert.True(response.Body.IsEmpty);
+    }
+
+    [Fact]
+    public async Task Body_at_exact_cap_is_accepted()
+    {
+        var payload = "0123456789"u8.ToArray();
+        var client = CreateClient(new StubHandler(_ =>
+        {
+            var content = new StreamContent(new MemoryStream(payload));
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }), TimeSpan.FromSeconds(30), maxBodyBytes: payload.Length);
+
+        var response = await client.SendAsync(TestJobs.Get(), CancellationToken.None);
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.False(response.BodyTooLarge);
+        Assert.Equal(payload, response.Body.ToArray());
+    }
+
+    [Fact]
+    public async Task Outgoing_request_preserves_method_base_path_query_headers_and_body()
+    {
+        HttpRequestMessage? captured = null;
+        string? capturedBody = null;
+        var handler = new CapturingHandler(async (req, ct) =>
+        {
+            captured = req;
+            capturedBody = req.Content is null ? null : await req.Content.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+            };
+        });
+        var client = CreateClient(handler, TimeSpan.FromSeconds(30), baseUrl: "http://shadow.test/v2/");
+        var job = new ShadowJob(
+            "GET",
+            "/orders/7",
+            "?expand=items",
+            [
+                new KeyValuePair<string, string>("Accept", "application/json"),
+                new KeyValuePair<string, string>("Content-Type", "application/json; charset=utf-8"),
+                new KeyValuePair<string, string>("User-Agent", "shadowdiff-test/1.0"),
+            ],
+            """{"filter":true}"""u8.ToArray(),
+            200,
+            "application/json",
+            "{}"u8.ToArray(),
+            TestJobs.Epoch);
+
+        await client.SendAsync(job, CancellationToken.None);
+
+        Assert.NotNull(captured);
+        Assert.Equal(HttpMethod.Get, captured!.Method);
+        Assert.Equal(new Uri("http://shadow.test/v2/orders/7?expand=items"), captured.RequestUri);
+        Assert.Equal("application/json", captured.Headers.Accept.ToString());
+        Assert.Equal("shadowdiff-test/1.0", captured.Headers.UserAgent.ToString());
+        Assert.Equal("application/json; charset=utf-8", captured.Content?.Headers.ContentType?.ToString());
+        Assert.Equal("""{"filter":true}""", capturedBody);
     }
 
     [Fact]
@@ -179,7 +297,9 @@ public class HttpShadowClientTests
         await Assert.ThrowsAsync<TimeoutException>(() => client.SendAsync(TestJobs.Get(), CancellationToken.None));
         stopwatch.Stop();
 
-        Assert.True(stopwatch.Elapsed < WellUnderStall, $"Took {stopwatch.Elapsed}, expected about {ShortTimeout}.");
+        Assert.True(
+            stopwatch.Elapsed >= TimeSpan.FromMilliseconds(100) && stopwatch.Elapsed < WellUnderStall,
+            $"Took {stopwatch.Elapsed}, expected about {ShortTimeout}.");
     }
 
     [Fact]
@@ -253,12 +373,19 @@ public class HttpShadowClientTests
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
     }
 
-    private static HttpShadowClient CreateClient(HttpMessageHandler handler, TimeSpan shadowTimeout, ILogger<HttpShadowClient>? logger = null) =>
+    private static HttpShadowClient CreateClient(
+        HttpMessageHandler handler,
+        TimeSpan shadowTimeout,
+        ILogger<HttpShadowClient>? logger = null,
+        int maxBodyBytes = 1024 * 1024,
+        string baseUrl = "http://shadow.test",
+        TimeProvider? time = null) =>
         new(new StubFactory(handler), Microsoft.Extensions.Options.Options.Create(new ShadowDiffOptions
         {
-            ShadowBaseUrl = "http://shadow.test",
+            ShadowBaseUrl = baseUrl,
             ShadowTimeout = shadowTimeout,
-        }), logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<HttpShadowClient>.Instance);
+            MaxBodyBytes = maxBodyBytes,
+        }), logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<HttpShadowClient>.Instance, time);
 
     private sealed class CapturingLogger : ILogger<HttpShadowClient>
     {
@@ -285,6 +412,37 @@ public class HttpShadowClientTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             respond(cancellationToken);
+    }
+
+    private sealed class CapturingHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            respond(request, cancellationToken);
+    }
+
+    private sealed class BlockingStream(TaskCompletionSource readStarted) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            readStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     /// <summary>Body stream that yields a few bytes, then fails every subsequent read.</summary>

@@ -115,7 +115,23 @@ public class ShadowWorkerTests
 
         await worker.ProcessAsync(TestJobs.Get(), CancellationToken.None);
 
-        Assert.Equal(1, _metrics.Snapshot().SkippedNonJson);
+        var counters = _metrics.Snapshot();
+        Assert.Equal(1, counters.SkippedNonJson);
+        Assert.Equal(0, counters.Completed);
+        Assert.Empty(_store.GetSnapshot().Endpoints);
+    }
+
+    [Fact]
+    public async Task Identity_encoded_shadow_response_is_compared()
+    {
+        var client = new FakeShadowClient(_ => new ShadowResponse(200, "application/json", "identity", """{"id":1}"""u8.ToArray()));
+        var worker = CreateWorker(client);
+
+        await worker.ProcessAsync(TestJobs.Get(body: """{"id":1}"""), CancellationToken.None);
+
+        var counters = _metrics.Snapshot();
+        Assert.Equal(1, counters.Completed);
+        Assert.Equal(0, counters.SkippedNonJson);
     }
 
     [Fact]

@@ -186,6 +186,26 @@ public class ShadowTeeMiddlewareTests
     }
 
     [Fact]
+    public async Task Identity_encoded_primary_response_is_captured_as_comparable()
+    {
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/orders/7");
+        var middleware = Create(queue, async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.ContentType = "application/json";
+            ctx.Response.Headers.ContentEncoding = "identity";
+            await ctx.Response.Body.WriteAsync(Encoding.UTF8.GetBytes(OrderJson));
+        });
+
+        await middleware.InvokeAsync(context);
+
+        Assert.True(queue.Reader.TryRead(out var job));
+        Assert.Equal(PrimaryBodyState.Comparable, job!.PrimaryBodyState);
+        Assert.Equal(OrderJson, Encoding.UTF8.GetString(job.PrimaryBody.Span));
+    }
+
+    [Fact]
     public async Task Diagnostics_paths_are_never_teed()
     {
         var queue = new ShadowQueue(10, _metrics);

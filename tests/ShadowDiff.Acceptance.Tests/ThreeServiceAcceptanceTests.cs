@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using ShadowDiff.Core.Diffing;
 using ShadowDiff.Proxy.Dashboard;
@@ -160,6 +162,41 @@ public sealed class ThreeServiceAcceptanceTests
         Assert.Equal(requests, stats.Counters.Failed);
         Assert.Equal(0, stats.Counters.Completed);
         Assert.Empty(stats.Endpoints);
+    }
+
+    [Fact]
+    public async Task InProcessAcceptance_DiagnosticsRoutes_ServeWithoutTrailingSlash_AndDoNotProxyUnmatchedPaths()
+    {
+        await using var host = new ThreeServiceHost(RewriteMode.Up, DefaultShadowTimeout);
+        var auth = new AuthenticationHeaderValue(
+            "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("ops:" + ThreeServiceHost.DiagnosticsKey)));
+
+        using (var anon = await host.Client.GetAsync("/shadowdiff"))
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, anon.StatusCode);
+        }
+
+        using (var noSlash = new HttpRequestMessage(HttpMethod.Get, "/shadowdiff") { Headers = { Authorization = auth } })
+        using (var response = await host.Client.SendAsync(noSlash))
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var html = await response.Content.ReadAsStringAsync();
+            Assert.Contains("<title>ShadowDiff</title>", html, StringComparison.Ordinal);
+        }
+
+        using (var withSlash = new HttpRequestMessage(HttpMethod.Get, "/shadowdiff/") { Headers = { Authorization = auth } })
+        using (var response = await host.Client.SendAsync(withSlash))
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        using (var unmatched = new HttpRequestMessage(HttpMethod.Get, "/shadowdiff/other") { Headers = { Authorization = auth } })
+        using (var response = await host.Client.SendAsync(unmatched))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        Assert.Empty(host.LegacyResponseBodies);
     }
 
     private static EndpointSnapshot Endpoint(ShadowDiffStats stats, string key) =>

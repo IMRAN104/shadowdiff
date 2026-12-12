@@ -53,6 +53,26 @@ public class DashboardTests
     }
 
     [Fact]
+    public void Renders_no_drift_for_clean_endpoint()
+    {
+        var html = DashboardRenderer.Render(Stats(store => store.Record("GET", "/health", [], TestJobs.Epoch)));
+
+        Assert.Contains("GET /health", html, StringComparison.Ordinal);
+        Assert.Contains("No drift.", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Retained_examples_label_missing_side_as_absent()
+    {
+        var html = DashboardRenderer.Render(Stats(
+            store => store.Record("GET", "/orders/1", [new JsonDiff("$.discount", DiffKind.MissingInShadow, "5", null)], TestJobs.Epoch),
+            retainExamples: true));
+
+        Assert.Contains("(absent)", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("(not retained)", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Stats_serialize_with_counters_queue_and_endpoint_diffs()
     {
         var stats = Stats(store =>
