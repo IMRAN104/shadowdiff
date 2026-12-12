@@ -1,5 +1,3 @@
-using System.Buffers;
-
 namespace ShadowDiff.Proxy.Capture;
 
 /// <summary>
@@ -10,9 +8,8 @@ namespace ShadowDiff.Proxy.Capture;
 internal sealed class CapturingStream : Stream
 {
     private readonly Stream _inner;
-    private readonly int _limit;
     private readonly Func<bool> _shouldCapture;
-    private ArrayBufferWriter<byte>? _buffer;
+    private readonly CappedBodyBuffer _buffer;
     private bool _decided;
 
     /// <summary>
@@ -24,21 +21,18 @@ internal sealed class CapturingStream : Stream
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(shouldCapture);
         _inner = inner;
-        _limit = limit;
+        _buffer = new CappedBodyBuffer(limit);
         _shouldCapture = shouldCapture;
     }
 
-    /// <summary>Total bytes written to the client.</summary>
-    public long BytesWritten { get; private set; }
-
     /// <summary><see langword="true"/> if the body grew past the limit.</summary>
-    public bool Overflowed { get; private set; }
+    public bool Overflowed => _buffer.Overflowed;
 
     /// <summary><see langword="true"/> if the first write found the response not capturable (e.g. not JSON).</summary>
     public bool Declined { get; private set; }
 
     /// <summary>The captured body; empty when nothing was written, declined or overflowed.</summary>
-    public ReadOnlyMemory<byte> Captured => _buffer?.WrittenMemory ?? ReadOnlyMemory<byte>.Empty;
+    public ReadOnlyMemory<byte> Captured => _buffer.WrittenMemory;
 
     public override bool CanRead => false;
     public override bool CanSeek => false;
@@ -80,7 +74,6 @@ internal sealed class CapturingStream : Stream
 
     private void Copy(ReadOnlySpan<byte> data)
     {
-        BytesWritten += data.Length;
         if (data.IsEmpty)
         {
             return;
@@ -92,24 +85,13 @@ internal sealed class CapturingStream : Stream
             // content type is reliably known.
             _decided = true;
             Declined = !_shouldCapture();
-            if (!Declined)
-            {
-                _buffer = new ArrayBufferWriter<byte>(Math.Min(_limit, 16 * 1024));
-            }
         }
 
-        if (_buffer is null)
+        if (Declined)
         {
             return;
         }
 
-        if (BytesWritten > _limit)
-        {
-            Overflowed = true;
-            _buffer = null;
-            return;
-        }
-
-        _buffer.Write(data);
+        _buffer.TryAppend(data);
     }
 }

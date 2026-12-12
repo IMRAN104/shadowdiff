@@ -68,12 +68,25 @@ public class ConstructorGuardTests
     }
 
     [Fact]
-    public void Capturing_streams_guard_null_arguments()
+    public void Capturing_streams_guard_null_and_negative_arguments()
     {
         using var inner = new MemoryStream();
         Assert.Throws<ArgumentNullException>(() => new CapturingStream(null!, 16, () => true));
         Assert.Throws<ArgumentNullException>(() => new CapturingStream(inner, 16, null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CapturingStream(inner, -1, () => true));
         Assert.Throws<ArgumentNullException>(() => new CapturingReadStream(null!, 16, null));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CapturingReadStream(inner, -1, null));
+    }
+
+    [Fact]
+    public async Task Capturing_read_stream_flush_async_honors_cancellation()
+    {
+        using var inner = new MemoryStream();
+        using var stream = new CapturingReadStream(inner, 16, null);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stream.FlushAsync(cts.Token));
     }
 
     private sealed class NullValueOptions : IOptions<ShadowDiffOptions>

@@ -582,6 +582,45 @@ public class ShadowTeeMiddlewareTests
         Assert.Equal(0, _metrics.Snapshot().ShadowJobsEnqueued);
     }
 
+    [Fact]
+    public async Task Comparability_check_failure_during_response_write_is_swallowed_and_primary_response_succeeds()
+    {
+        var logger = new CapturingLogger<ShadowTeeMiddleware>();
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/orders/7");
+        context.Features.Set<Microsoft.AspNetCore.Http.Features.IHttpResponseFeature>(new ThrowingHeadersResponseFeature());
+        var middleware = new ShadowTeeMiddleware(
+            async ctx => await ctx.Response.Body.WriteAsync(Encoding.UTF8.GetBytes(OrderJson)),
+            queue,
+            _metrics,
+            MsOptions.Create(new ShadowDiffOptions { ShadowBaseUrl = "http://shadow", MaxBodyBytes = 1024 }),
+            logger);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(OrderJson, ResponseText(context));
+        Assert.True(queue.Reader.TryRead(out var job));
+        Assert.Equal(PrimaryBodyState.NotJson, job!.PrimaryBodyState);
+        Assert.True(job.PrimaryBody.IsEmpty);
+        Assert.Contains(logger.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning
+            && e.Exception is InvalidOperationException);
+    }
+
+    private sealed class ThrowingHeadersResponseFeature : Microsoft.AspNetCore.Http.Features.IHttpResponseFeature
+    {
+        public int StatusCode { get; set; } = 200;
+        public string? ReasonPhrase { get; set; }
+        public IHeaderDictionary Headers
+        {
+            get => throw new InvalidOperationException("Simulated response header failure.");
+            set => throw new NotSupportedException();
+        }
+        public Stream Body { get; set; } = Stream.Null;
+        public bool HasStarted => true;
+        public void OnStarting(Func<object, Task> callback, object state) { }
+        public void OnCompleted(Func<object, Task> callback, object state) { }
+    }
+
     private const string OrderJsonless = "{}";
 
     private static byte[] RandomBytes(int length, int seed)

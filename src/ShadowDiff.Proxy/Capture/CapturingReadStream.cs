@@ -13,13 +13,11 @@ namespace ShadowDiff.Proxy.Capture;
 /// </remarks>
 internal sealed class CapturingReadStream : Stream
 {
-    internal const int InitialBufferBytes = 16 * 1024;
-    internal const int MaxReadBytes = 64 * 1024;
+    private const int MaxReadBytes = 64 * 1024;
 
     private readonly Stream _inner;
-    private readonly int _limit;
     private readonly long? _declaredLength;
-    private byte[]? _buffer;
+    private readonly CappedBodyBuffer _buffer;
     private bool _endOfStream;
 
     /// <summary>
@@ -30,7 +28,7 @@ internal sealed class CapturingReadStream : Stream
     {
         ArgumentNullException.ThrowIfNull(inner);
         _inner = inner;
-        _limit = limit;
+        _buffer = new CappedBodyBuffer(limit);
         _declaredLength = declaredLength;
     }
 
@@ -38,7 +36,7 @@ internal sealed class CapturingReadStream : Stream
     public long BytesRead { get; private set; }
 
     /// <summary><see langword="true"/> if the body grew past the limit.</summary>
-    public bool Overflowed { get; private set; }
+    public bool Overflowed => _buffer.Overflowed;
 
     /// <summary>
     /// <see langword="true"/> when the whole body was read without overflowing, so
@@ -51,8 +49,7 @@ internal sealed class CapturingReadStream : Stream
         && (_declaredLength is { } length ? BytesRead == length : _endOfStream);
 
     /// <summary>The bytes captured so far; empty when nothing was read or the body overflowed.</summary>
-    public ReadOnlyMemory<byte> Captured =>
-        _buffer is null ? ReadOnlyMemory<byte>.Empty : _buffer.AsMemory(0, (int)BytesRead);
+    public ReadOnlyMemory<byte> Captured => _buffer.WrittenMemory;
 
     public override bool CanRead => true;
     public override bool CanSeek => false;
@@ -90,7 +87,8 @@ internal sealed class CapturingReadStream : Stream
     {
     }
 
-    public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public override Task FlushAsync(CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : Task.CompletedTask;
 
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
 
@@ -108,36 +106,7 @@ internal sealed class CapturingReadStream : Stream
             return;
         }
 
-        var start = BytesRead;
         BytesRead += data.Length;
-        if (Overflowed)
-        {
-            return;
-        }
-
-        if (BytesRead > _limit)
-        {
-            Overflowed = true;
-            _buffer = null;
-            return;
-        }
-
-        var buffer = EnsureCapacity((int)BytesRead);
-        data.CopyTo(buffer.AsSpan((int)start));
-    }
-
-    private byte[] EnsureCapacity(int needed)
-    {
-        // needed <= _limit is guaranteed by the caller, so the buffer never exceeds the limit.
-        var buffer = _buffer ?? new byte[Math.Min(_limit, InitialBufferBytes)];
-        if (buffer.Length < needed)
-        {
-            var grown = new byte[(int)Math.Min(_limit, Math.Max((long)buffer.Length * 2, needed))];
-            buffer.AsSpan().CopyTo(grown);
-            buffer = grown;
-        }
-
-        _buffer = buffer;
-        return buffer;
+        _buffer.TryAppend(data);
     }
 }

@@ -92,7 +92,7 @@ public sealed partial class ShadowTeeMiddleware
             : null;
         var response = context.Response;
         var originalBody = response.Body;
-        var capture = new CapturingStream(originalBody, _maxBodyBytes, () => ResponseComparability.IsComparableJson(response));
+        var capture = new CapturingStream(originalBody, _maxBodyBytes, () => SafeShouldCapture(response));
         if (requestCapture is not null)
         {
             request.Body = requestCapture;
@@ -175,6 +175,21 @@ public sealed partial class ShadowTeeMiddleware
 #pragma warning restore CA1031
         {
             LogTeeFailed(_logger, ex);
+        }
+    }
+
+    private bool SafeShouldCapture(HttpResponse response)
+    {
+        try
+        {
+            return ResponseComparability.IsComparableJson(response);
+        }
+#pragma warning disable CA1031 // Tee failures must never fail the primary response write.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            LogTeeFailed(_logger, ex);
+            return false;
         }
     }
 

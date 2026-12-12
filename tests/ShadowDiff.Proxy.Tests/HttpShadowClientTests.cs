@@ -147,9 +147,10 @@ public class HttpShadowClientTests
     [Fact]
     public async Task Streamed_body_exceeding_cap_returns_body_too_large()
     {
+        // Non-seekable stream so StreamContent leaves Content-Length unset and ReadCappedAsync enforces the cap.
         var client = CreateClient(new StubHandler(_ =>
         {
-            var content = new StreamContent(new MemoryStream(new byte[25]));
+            var content = new StreamContent(new NonSeekableMemoryStream(new byte[25]));
             content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }), TimeSpan.FromSeconds(30), maxBodyBytes: 10);
@@ -217,6 +218,30 @@ public class HttpShadowClientTests
         Assert.Equal("shadowdiff-test/1.0", captured.Headers.UserAgent.ToString());
         Assert.Equal("application/json; charset=utf-8", captured.Content?.Headers.ContentType?.ToString());
         Assert.Equal("""{"filter":true}""", capturedBody);
+    }
+
+    [Theory]
+    [InlineData("/orders/foo#bar", "?expand=1", "http://shadow.test/v2/orders/foo%23bar?expand=1")]
+    [InlineData("/orders/foo?bar", "?k=v", "http://shadow.test/v2/orders/foo%3Fbar?k=v")]
+    [InlineData("/orders/a b", "", "http://shadow.test/v2/orders/a%20b")]
+    public async Task Outgoing_request_encodes_reserved_characters_in_decoded_path(string path, string query, string expectedUri)
+    {
+        Uri? capturedUri = null;
+        var handler = new CapturingHandler((req, _) =>
+        {
+            capturedUri = req.RequestUri;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+            });
+        });
+        var client = CreateClient(handler, TimeSpan.FromSeconds(30), baseUrl: "http://shadow.test/v2/");
+        var job = TestJobs.Get(path) with { QueryString = query };
+
+        await client.SendAsync(job, CancellationToken.None);
+
+        Assert.NotNull(capturedUri);
+        Assert.Equal(expectedUri, capturedUri!.AbsoluteUri);
     }
 
     [Fact]
@@ -549,6 +574,24 @@ public class HttpShadowClientTests
             ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class NonSeekableMemoryStream(byte[] data) : Stream
+    {
+        private readonly MemoryStream _inner = new(data);
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => _inner.ReadAsync(buffer, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => _inner.ReadAsync(buffer, offset, count, cancellationToken);
         public override void Flush() { }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
