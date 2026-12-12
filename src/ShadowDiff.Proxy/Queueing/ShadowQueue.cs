@@ -31,7 +31,7 @@ public sealed class ShadowQueue
     private readonly ShadowMetrics _metrics;
 
     public ShadowQueue(IOptions<ShadowDiffOptions> options, ShadowMetrics metrics)
-        : this(options?.Value.QueueCapacity ?? throw new ArgumentNullException(nameof(options)), metrics)
+        : this(ExtractCapacity(options), metrics)
     {
     }
 
@@ -87,6 +87,13 @@ public sealed class ShadowQueue
 
     /// <summary>Stops accepting jobs; the reader drains what is buffered and then completes.</summary>
     public void Complete() => _channel.Writer.TryComplete();
+
+    private static int ExtractCapacity(IOptions<ShadowDiffOptions> options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var value = options.Value ?? throw new ArgumentNullException(nameof(options));
+        return value.QueueCapacity;
+    }
 
     private void OnItemDropped(ShadowJob job)
     {

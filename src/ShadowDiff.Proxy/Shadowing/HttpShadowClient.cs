@@ -30,12 +30,14 @@ public sealed partial class HttpShadowClient : IShadowClient
 
     public HttpShadowClient(IHttpClientFactory factory, IOptions<ShadowDiffOptions> options, ILogger<HttpShadowClient> logger)
     {
+        ArgumentNullException.ThrowIfNull(factory);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(logger);
+        var value = options.Value ?? throw new ArgumentNullException(nameof(options));
         _factory = factory;
-        _baseUrl = options.Value.ShadowBaseUrl.TrimEnd('/');
-        _maxBodyBytes = options.Value.MaxBodyBytes;
-        _timeout = options.Value.ShadowTimeout;
+        _baseUrl = value.ShadowBaseUrl.TrimEnd('/');
+        _maxBodyBytes = value.MaxBodyBytes;
+        _timeout = value.ShadowTimeout;
         _logger = logger;
     }
 

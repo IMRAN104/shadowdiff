@@ -1,6 +1,9 @@
 namespace ShadowDiff.Proxy.Queueing;
 
-/// <summary>Lock-free counters for the shadow pipeline. Every captured request ends in exactly one outcome.</summary>
+/// <summary>
+/// Lock-free counters for the shadow pipeline. Diagnostics-prefix passthroughs, partially-read or aborted
+/// requests, closed-queue rejections, and jobs discarded on worker shutdown are not counted.
+/// </summary>
 public sealed class ShadowMetrics
 {
     private long _enqueued;

@@ -40,15 +40,21 @@ public sealed partial class ShadowTeeMiddleware
         TimeProvider time,
         ILogger<ShadowTeeMiddleware> logger)
     {
+        ArgumentNullException.ThrowIfNull(next);
+        ArgumentNullException.ThrowIfNull(queue);
+        ArgumentNullException.ThrowIfNull(metrics);
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(time);
+        ArgumentNullException.ThrowIfNull(logger);
+        var value = options.Value ?? throw new ArgumentNullException(nameof(options));
         _next = next;
         _queue = queue;
         _metrics = metrics;
         _time = time;
         _logger = logger;
-        _maxBodyBytes = options.Value.MaxBodyBytes;
-        _shadowedMethods = options.Value.EffectiveShadowedMethods;
-        _diagnosticsKey = options.Value.DiagnosticsKey;
+        _maxBodyBytes = value.MaxBodyBytes;
+        _shadowedMethods = value.EffectiveShadowedMethods;
+        _diagnosticsKey = value.DiagnosticsKey;
     }
 
     public async Task InvokeAsync(HttpContext context)

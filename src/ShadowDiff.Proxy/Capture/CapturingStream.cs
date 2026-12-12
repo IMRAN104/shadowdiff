@@ -15,8 +15,14 @@ internal sealed class CapturingStream : Stream
     private ArrayBufferWriter<byte>? _buffer;
     private bool _decided;
 
+    /// <summary>
+    /// Wraps <paramref name="inner"/> without taking ownership; the host/YARP owns the response stream,
+    /// so this wrapper intentionally leaves it open and does not override disposal.
+    /// </summary>
     public CapturingStream(Stream inner, int limit, Func<bool> shouldCapture)
     {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(shouldCapture);
         _inner = inner;
         _limit = limit;
         _shouldCapture = shouldCapture;

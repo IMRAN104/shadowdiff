@@ -9,6 +9,8 @@ namespace ShadowDiff.Proxy.Options;
 /// <remarks>
 /// List defaults live in <c>appsettings.json</c>, not in code: the configuration binder appends to
 /// pre-populated collections instead of replacing them, so code defaults could never be removed.
+/// Options are resolved through singleton <c>IOptions&lt;ShadowDiffOptions&gt;</c> and read once at startup;
+/// changing configuration requires a restart.
 /// </remarks>
 public sealed class ShadowDiffOptions
 {

@@ -22,8 +22,13 @@ internal sealed class CapturingReadStream : Stream
     private byte[]? _buffer;
     private bool _endOfStream;
 
+    /// <summary>
+    /// Wraps <paramref name="inner"/> without taking ownership; the host/YARP owns the request stream,
+    /// so this wrapper intentionally leaves it open and does not override disposal.
+    /// </summary>
     public CapturingReadStream(Stream inner, int limit, long? declaredLength)
     {
+        ArgumentNullException.ThrowIfNull(inner);
         _inner = inner;
         _limit = limit;
         _declaredLength = declaredLength;

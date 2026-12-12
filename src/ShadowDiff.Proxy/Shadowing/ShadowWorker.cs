@@ -40,6 +40,13 @@ public sealed partial class ShadowWorker : BackgroundService
         TimeProvider time,
         ILogger<ShadowWorker> logger)
     {
+        ArgumentNullException.ThrowIfNull(queue);
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(metrics);
+        ArgumentNullException.ThrowIfNull(rules);
+        ArgumentNullException.ThrowIfNull(time);
+        ArgumentNullException.ThrowIfNull(logger);
         _queue = queue;
         _client = client;
         _store = store;
