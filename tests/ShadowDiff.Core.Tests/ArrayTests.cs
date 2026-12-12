@@ -285,10 +285,15 @@ public class ArrayTests
         var reversed = JsonDiffEngine.CompareJson("""{"a":[]}""", """{"a":[12345,1]}""", rules);
 
         Assert.Equal(
-            forward.Diffs.Select(d => (d.Kind, d.ShadowValue)).OrderBy(t => t.ShadowValue),
-            reversed.Diffs.Select(d => (d.Kind, d.ShadowValue)).OrderBy(t => t.ShadowValue));
-        Assert.Equal(3, forward.Diffs.Count); // length mismatch, the "1" extra, the marker
-        Assert.Equal(3, reversed.Diffs.Count);
+            forward.Diffs.Select(d => (d.Kind, d.ShadowValue)),
+            reversed.Diffs.Select(d => (d.Kind, d.ShadowValue)));
+        Assert.Equal(
+            [
+                (DiffKind.ArrayLengthMismatch, "2"),
+                (DiffKind.ExtraInShadow, "1"),
+                (DiffKind.ComparisonTruncated, (string?)null),
+            ],
+            forward.Diffs.Select(d => (d.Kind, d.ShadowValue)));
     }
 
     [Theory]

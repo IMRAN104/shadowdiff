@@ -16,7 +16,18 @@ public class IgnoreRuleTests
         """;
 
     [Fact]
-    public void Without_rules_all_noise_is_reported() => Assert.Equal(7, Diff(Primary, Shadow).Count);
+    public void Without_rules_all_noise_is_reported() =>
+        Assert.Equal(
+            [
+                "$.items[0].audit.at",
+                "$.items[0].etag",
+                "$.items[1].audit.at",
+                "$.items[1].etag",
+                "$.meta.requestId",
+                "$.meta.timestamp",
+                "$.meta.version",
+            ],
+            Diff(Primary, Shadow).Select(d => d.Path).OrderBy(p => p, StringComparer.Ordinal));
 
     [Fact]
     public void Exact_ignore_skips_only_that_path()

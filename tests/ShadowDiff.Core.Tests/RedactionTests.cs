@@ -150,11 +150,22 @@ public class RedactionTests
     [Fact]
     public void Redaction_does_not_change_which_diffs_are_found()
     {
+        const string primary = """{"a":1,"b":"secret-1","c":null}""";
+        const string shadow = """{"a":2,"b":"secret-2","d":true}""";
         var rules = new DiffRules { RedactedPaths = PathPattern.ParseAll(["$.b"]) };
 
-        var diffs = Diff("""{"a":1,"b":2}""", """{"a":1,"b":2}""", rules);
+        var unredacted = Diff(primary, shadow);
+        var redacted = Diff(primary, shadow, rules);
 
-        Assert.Empty(diffs);
+        Assert.Equal(
+            unredacted.Select(d => (d.Path, d.Kind)),
+            redacted.Select(d => (d.Path, d.Kind)));
+        var redactedB = Assert.Single(redacted, d => d.Path == "$.b");
+        Assert.Equal(Redacted, redactedB.PrimaryValue);
+        Assert.Equal(Redacted, redactedB.ShadowValue);
+        var unredactedA = Assert.Single(redacted, d => d.Path == "$.a");
+        Assert.Equal("1", unredactedA.PrimaryValue);
+        Assert.Equal("2", unredactedA.ShadowValue);
     }
 
     [Fact]

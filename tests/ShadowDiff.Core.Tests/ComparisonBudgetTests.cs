@@ -138,13 +138,21 @@ public class ComparisonBudgetTests
     [Fact]
     public void A_single_path_larger_than_the_byte_budget_is_never_materialized()
     {
-        var name = new string('p', 10_000);
+        var name = new string('p', 500_000);
+        var primary = new JsonObject { [name] = 1 };
+        var shadow = new JsonObject { [name] = 2 };
         var rules = new DiffRules { MaxOutputBytes = 4_096 };
+        _ = JsonDiffEngine.Compare(new JsonObject { ["a"] = 1 }, new JsonObject { ["a"] = 2 }, rules); // warm-up
 
-        var result = JsonDiffEngine.CompareJson($$"""{"{{name}}":1}""", $$"""{"{{name}}":2}""", rules);
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        var result = JsonDiffEngine.Compare(primary, shadow, rules);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
 
-        Assert.Equal(ComparisonTruncationReason.MaxOutputBytes, result.TruncationReason);
-        Assert.Equal(DiffKind.ComparisonTruncated, Assert.Single(result.Diffs).Kind);
+        var marker = Assert.Single(result);
+        Assert.Equal(DiffKind.ComparisonTruncated, marker.Kind);
+        Assert.Equal(nameof(ComparisonTruncationReason.MaxOutputBytes), marker.PrimaryValue);
+        // Materializing the 500,000-char path string would allocate at least ~1 MB.
+        Assert.True(allocated < 128 * 1024, $"allocated {allocated:N0} bytes");
     }
 
     [Fact]

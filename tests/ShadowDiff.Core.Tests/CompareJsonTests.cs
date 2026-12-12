@@ -75,7 +75,9 @@ public class CompareJsonTests
     public void Duplicate_keys_do_not_escape_as_exceptions()
     {
         var result = JsonDiffEngine.CompareJson("""{"a":1,"a":2}""", """{"a":2}""");
-        Assert.True(result.Compared ? result.Diffs.Count >= 0 : result.PrimaryParseError is not null);
+        Assert.True(result.Compared);
+        Assert.True(result.IsEquivalent);
+        Assert.Empty(result.Diffs);
     }
 
     [Fact]
