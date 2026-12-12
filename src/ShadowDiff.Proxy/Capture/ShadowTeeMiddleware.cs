@@ -56,18 +56,18 @@ public sealed partial class ShadowTeeMiddleware
         ArgumentNullException.ThrowIfNull(context);
         var request = context.Request;
 
+        if (DiagnosticsAuthorization.IsAuthorized(request, _diagnosticsKey))
+        {
+            // The diagnostics credential is not an upstream credential. A browser that answered the
+            // dashboard's Basic challenge may attach it to ordinary requests or unmatched /shadowdiff/*
+            // paths on this origin (RFC 7617 protection space); never let it ride through YARP to the primary.
+            request.Headers.Remove(HeaderNames.Authorization);
+        }
+
         if (request.Path.StartsWithSegments(DiagnosticsPathPrefix, StringComparison.OrdinalIgnoreCase))
         {
             await _next(context).ConfigureAwait(false);
             return;
-        }
-
-        if (DiagnosticsAuthorization.IsAuthorized(request, _diagnosticsKey))
-        {
-            // The diagnostics credential is not an upstream credential. A browser that answered the
-            // dashboard's Basic challenge may attach it to ordinary requests on this origin
-            // (RFC 7617 protection space); never let it ride through YARP to the primary.
-            request.Headers.Remove(HeaderNames.Authorization);
         }
 
         if (!_shadowedMethods.Contains(request.Method))

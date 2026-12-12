@@ -84,6 +84,10 @@ public static class ShadowDiffServiceCollectionExtensions
         group.MapGet("/", (ShadowMetrics metrics, ShadowQueue queue, IDiffStore store, TimeProvider time) =>
             Results.Content(DashboardRenderer.Render(ShadowDiffStats.Create(metrics, queue, store, time)), "text/html; charset=utf-8"));
 
+        // Keep unmatched /shadowdiff/* paths and methods inside the diagnostics group so they
+        // never fall through to YARP's catch-all route.
+        group.Map("/{**rest}", () => Results.NotFound());
+
         return endpoints;
     }
 }

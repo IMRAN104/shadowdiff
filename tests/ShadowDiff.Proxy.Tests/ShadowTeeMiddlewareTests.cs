@@ -280,6 +280,47 @@ public class ShadowTeeMiddlewareTests
     }
 
     [Fact]
+    public async Task Diagnostics_key_credential_is_stripped_on_unmatched_diagnostics_path()
+    {
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/shadowdiff/other");
+        context.Request.Headers.Authorization =
+            "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("ops:test-diagnostics-key"));
+        string? seenByNext = null;
+        var middleware = Create(queue, ctx =>
+        {
+            seenByNext = ctx.Request.Headers.Authorization.ToString();
+            return WriteJson(ctx, OrderJson);
+        }, diagnosticsKey: "test-diagnostics-key");
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal("", seenByNext);
+        Assert.Equal(0, queue.Count);
+    }
+
+    [Theory]
+    [InlineData("Bearer test-diagnostics-key")]
+    [InlineData("Basic !!!not-base64!!!")]
+    [InlineData("Basic bm9jb2xvbg==")]
+    public async Task Non_basic_or_malformed_authorization_headers_are_forwarded_untouched(string header)
+    {
+        var queue = new ShadowQueue(10, _metrics);
+        var context = NewContext("GET", "/orders/7");
+        context.Request.Headers.Authorization = header;
+        string? seenByNext = null;
+        var middleware = Create(queue, ctx =>
+        {
+            seenByNext = ctx.Request.Headers.Authorization.ToString();
+            return WriteJson(ctx, OrderJson);
+        }, diagnosticsKey: "test-diagnostics-key");
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(header, seenByNext);
+    }
+
+    [Fact]
     public async Task Request_body_is_not_read_before_downstream_is_invoked()
     {
         // Astra Major 6, target 1: zero request-body reads before the downstream pipeline runs.
