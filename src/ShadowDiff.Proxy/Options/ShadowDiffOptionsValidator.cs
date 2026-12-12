@@ -18,7 +18,15 @@ public sealed class ShadowDiffOptionsValidator : IValidateOptions<ShadowDiffOpti
         if (!Uri.TryCreate(options.ShadowBaseUrl, UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            errors.Add($"ShadowDiff:ShadowBaseUrl must be an absolute http(s) URL (got '{options.ShadowBaseUrl}').");
+            errors.Add("ShadowDiff:ShadowBaseUrl must be an absolute http(s) URL.");
+        }
+        else if (!string.IsNullOrEmpty(uri.UserInfo)
+            || !string.IsNullOrEmpty(uri.Query)
+            || !string.IsNullOrEmpty(uri.Fragment)
+            || options.ShadowBaseUrl.Contains('?', StringComparison.Ordinal)
+            || options.ShadowBaseUrl.Contains('#', StringComparison.Ordinal))
+        {
+            errors.Add("ShadowDiff:ShadowBaseUrl must not contain userinfo, a query string, or a fragment.");
         }
 
         if (options.QueueCapacity is < 1 or > MaxQueueCapacity)
@@ -36,13 +44,21 @@ public sealed class ShadowDiffOptionsValidator : IValidateOptions<ShadowDiffOpti
             errors.Add($"ShadowDiff:ShadowTimeout must be positive and at most {MaxTimeout}.");
         }
 
-        var unsafeMethods = options.ShadowedMethods
-            .Where(m => !ShadowDiffOptions.IdempotentMethods.Contains(m, StringComparer.OrdinalIgnoreCase))
-            .ToList();
-        if (unsafeMethods.Count > 0)
+        if (options.ShadowedMethods is null)
         {
-            errors.Add($"ShadowDiff:ShadowedMethods may only contain {string.Join(", ", ShadowDiffOptions.IdempotentMethods)}; "
-                + $"refusing to shadow {string.Join(", ", unsafeMethods)}.");
+            errors.Add("ShadowDiff:ShadowedMethods must not be null.");
+        }
+        else
+        {
+            var unsafeMethods = options.ShadowedMethods
+                .Where(m => string.IsNullOrWhiteSpace(m)
+                    || !ShadowDiffOptions.IdempotentMethods.Contains(m, StringComparer.OrdinalIgnoreCase))
+                .ToList();
+            if (unsafeMethods.Count > 0)
+            {
+                errors.Add($"ShadowDiff:ShadowedMethods may only contain {string.Join(", ", ShadowDiffOptions.IdempotentMethods)}; "
+                    + $"refusing to shadow {string.Join(", ", unsafeMethods.Select(m => string.IsNullOrWhiteSpace(m) ? "(empty)" : m))}.");
+            }
         }
 
         try

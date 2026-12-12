@@ -73,5 +73,7 @@ public sealed class ShadowDiffOptions
 
     /// <summary>The effective set of shadowed methods (applies the empty-means-default rule).</summary>
     public IReadOnlySet<string> EffectiveShadowedMethods =>
-        new HashSet<string>(ShadowedMethods.Count == 0 ? IdempotentMethods : ShadowedMethods, StringComparer.OrdinalIgnoreCase);
+        new HashSet<string>(
+            ShadowedMethods is null or { Count: 0 } ? IdempotentMethods : ShadowedMethods,
+            StringComparer.OrdinalIgnoreCase);
 }

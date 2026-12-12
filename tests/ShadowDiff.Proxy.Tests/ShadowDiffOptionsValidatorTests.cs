@@ -26,6 +26,58 @@ public class ShadowDiffOptionsValidatorTests
     }
 
     [Theory]
+    [InlineData("http://user:secret@localhost:8082/")]
+    [InlineData("http://localhost:8082/?a=1")]
+    [InlineData("http://localhost:8082/?")]
+    [InlineData("http://localhost:8082/#frag")]
+    [InlineData("http://localhost:8082/#")]
+    public void Shadow_base_url_rejects_userinfo_query_and_fragment(string url)
+    {
+        var options = Valid();
+        options.ShadowBaseUrl = url;
+
+        var result = _validator.Validate(null, options);
+
+        Assert.True(result.Failed);
+        Assert.DoesNotContain("secret", result.FailureMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Invalid_shadow_base_url_error_does_not_echo_embedded_credentials()
+    {
+        var options = Valid();
+        options.ShadowBaseUrl = "ftp://user:topsecret@shadow:8082/";
+
+        var result = _validator.Validate(null, options);
+
+        Assert.True(result.Failed);
+        Assert.DoesNotContain("topsecret", result.FailureMessage, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("http://localhost:8082/v2")]
+    [InlineData("https://shadow.example/api/")]
+    public void Shadow_base_url_with_base_path_passes(string url)
+    {
+        var options = Valid();
+        options.ShadowBaseUrl = url;
+
+        Assert.True(_validator.Validate(null, options).Succeeded);
+    }
+
+    [Fact]
+    public void Null_shadowed_methods_fails_validation_and_effective_methods_falls_back_safely()
+    {
+        var options = Valid();
+        options.ShadowedMethods = null!;
+
+        var result = _validator.Validate(null, options);
+
+        Assert.True(result.Failed);
+        Assert.Equal(["GET", "HEAD", "OPTIONS"], options.EffectiveShadowedMethods.Order());
+    }
+
+    [Theory]
     [InlineData("POST")]
     [InlineData("PUT")]
     [InlineData("PATCH")]
