@@ -540,106 +540,240 @@ internal static class JsonValues
 #pragma warning restore CA1031
     }
 
-    // Iterative, with an explicit work stack: programmatic subtrees are not depth-capped
-    // by a parser, and a recursive writer would need a depth cap — which would erase raw
-    // distinctions below the cap and hand tied elements back to index order. Each node is
-    // processed ATOMICALLY: everything fallible about it (classification, scalar text,
-    // the child snapshot) is computed before anything is appended for it, so a node that
-    // defies classification or materialization — a JsonValue wrapping a CLR array, a
-    // JsonObject with duplicate names — degrades to a "?" marker for THAT node only, and
-    // the rest of the element's raw form (the spellings that break canonical ties)
-    // survives.
-    private static bool WriteRawForm(JsonNode? root, StringBuilder builder, Func<bool>? tryStep)
+    private enum RawFrameKind
     {
-        var work = new Stack<(JsonNode? Node, string? Literal)>();
-        work.Push((root, null));
-        while (work.Count > 0)
+        Node,
+        Array,
+        Object,
+    }
+
+    private readonly struct RawFrame
+    {
+        private RawFrame(
+            RawFrameKind kind,
+            JsonNode? node,
+            bool stepCharged,
+            JsonArray? array,
+            int index,
+            int count,
+            IEnumerator<KeyValuePair<string, JsonNode?>>? properties,
+            bool hasPendingCurrent,
+            bool hasWritten)
         {
-            var (node, literal) = work.Pop();
-            if (literal is not null)
-            {
-                builder.Append(literal);
-                continue;
-            }
-
-            if (tryStep is not null && !tryStep())
-            {
-                return false;
-            }
-
-            string? scalar = null;
-            List<JsonNode?>? items = null;
-            List<KeyValuePair<string, JsonNode?>>? properties = null;
-#pragma warning disable CA1031 // Per-node degradation is the design; see the comment above.
-            try
-            {
-                switch (TypeOf(node))
-                {
-                    case JsonType.Null:
-                        scalar = "null";
-                        break;
-                    case JsonType.Boolean:
-                        scalar = node!.GetValue<bool>() ? "true" : "false";
-                        break;
-                    case JsonType.Number:
-                        scalar = FormatScalar(node!);
-                        break;
-                    case JsonType.String:
-                        scalar = "\"" + EncodeDefault(ReadString(node!)) + "\"";
-                        break;
-                    case JsonType.Array:
-                        items = node!.AsArray().ToList();
-                        break;
-                    case JsonType.Object:
-                        properties = node!.AsObject().ToList();
-                        break;
-                }
-            }
-            catch (Exception)
-            {
-                builder.Append('?');
-                continue;
-            }
-#pragma warning restore CA1031
-
-            if (scalar is not null)
-            {
-                builder.Append(scalar);
-            }
-            else if (items is not null)
-            {
-                builder.Append('[');
-                work.Push((null, "]"));
-                for (var i = items.Count - 1; i >= 0; i--)
-                {
-                    work.Push((items[i], null));
-                    if (i > 0)
-                    {
-                        work.Push((null, ","));
-                    }
-                }
-            }
-            else if (properties is not null)
-            {
-                builder.Append('{');
-                work.Push((null, "}"));
-                for (var i = properties.Count - 1; i >= 0; i--)
-                {
-                    work.Push((properties[i].Value, null));
-                    work.Push((null, ":"));
-                    work.Push((null, "\"" + EncodeDefault(properties[i].Key) + "\""));
-                    if (i > 0)
-                    {
-                        work.Push((null, ","));
-                    }
-                }
-            }
-            else
-            {
-                builder.Append('?');
-            }
+            Kind = kind;
+            Node = node;
+            StepCharged = stepCharged;
+            Array = array;
+            Index = index;
+            Count = count;
+            Properties = properties;
+            HasPendingCurrent = hasPendingCurrent;
+            HasWritten = hasWritten;
         }
 
-        return true;
+        public RawFrameKind Kind { get; }
+        public JsonNode? Node { get; }
+        public bool StepCharged { get; }
+        public JsonArray? Array { get; }
+        public int Index { get; }
+        public int Count { get; }
+        public IEnumerator<KeyValuePair<string, JsonNode?>>? Properties { get; }
+        public bool HasPendingCurrent { get; }
+        public bool HasWritten { get; }
+
+        public static RawFrame ForNode(JsonNode? node, bool stepCharged) =>
+            new(RawFrameKind.Node, node, stepCharged, null, 0, 0, null, false, false);
+
+        public static RawFrame ForArray(JsonArray array, int index, int count) =>
+            new(RawFrameKind.Array, null, false, array, index, count, null, false, false);
+
+        public static RawFrame ForObject(
+            IEnumerator<KeyValuePair<string, JsonNode?>> properties,
+            bool hasPendingCurrent,
+            bool hasWritten) =>
+            new(RawFrameKind.Object, null, false, null, 0, 0, properties, hasPendingCurrent, hasWritten);
+    }
+
+    // Iterative, with an explicit work stack: programmatic subtrees are not depth-capped
+    // by a parser, and a recursive writer would need a depth cap that erases raw
+    // distinctions below the cap and hands tied elements back to index order. Container
+    // children are visited incrementally so a wide container stops as soon as the step
+    // budget runs out, without copying or encoding its remaining children. Each node is
+    // processed atomically: classification, scalar formatting, and container setup run
+    // before anything is appended for it, so a node that defies classification or
+    // materialization (such as a JsonValue wrapping a CLR array or a JsonObject with
+    // duplicate names) degrades to a "?" marker for that node only, and the rest of the
+    // element's raw form survives.
+    private static bool WriteRawForm(JsonNode? root, StringBuilder builder, Func<bool>? tryStep)
+    {
+        var frames = new Stack<RawFrame>();
+        frames.Push(RawFrame.ForNode(root, stepCharged: false));
+        try
+        {
+            while (frames.Count > 0)
+            {
+                var frame = frames.Pop();
+                switch (frame.Kind)
+                {
+                    case RawFrameKind.Array:
+                        if (frame.Index < frame.Count)
+                        {
+                            if (tryStep is not null && !tryStep())
+                            {
+                                return false;
+                            }
+
+                            if (frame.Index > 0)
+                            {
+                                builder.Append(',');
+                            }
+
+                            var item = frame.Array![frame.Index];
+                            frames.Push(RawFrame.ForArray(frame.Array, frame.Index + 1, frame.Count));
+                            frames.Push(RawFrame.ForNode(item, stepCharged: true));
+                        }
+                        else
+                        {
+                            builder.Append(']');
+                        }
+
+                        break;
+
+                    case RawFrameKind.Object:
+                        var enumerator = frame.Properties!;
+                        bool hasNext;
+                        try
+                        {
+                            hasNext = frame.HasPendingCurrent || enumerator.MoveNext();
+                        }
+                        catch
+                        {
+                            enumerator.Dispose();
+                            throw;
+                        }
+
+                        if (!hasNext)
+                        {
+                            enumerator.Dispose();
+                            builder.Append('}');
+                            break;
+                        }
+
+                        if (tryStep is not null && !tryStep())
+                        {
+                            enumerator.Dispose();
+                            return false;
+                        }
+
+                        var (key, value) = enumerator.Current;
+                        frames.Push(RawFrame.ForObject(enumerator, hasPendingCurrent: false, hasWritten: true));
+                        if (frame.HasWritten)
+                        {
+                            builder.Append(',');
+                        }
+
+                        builder.Append('"').Append(EncodeDefault(key)).Append("\":");
+                        frames.Push(RawFrame.ForNode(value, stepCharged: true));
+                        break;
+
+                    case RawFrameKind.Node:
+                        if (!frame.StepCharged && tryStep is not null && !tryStep())
+                        {
+                            return false;
+                        }
+
+                        string? scalar = null;
+                        JsonArray? array = null;
+                        var arrayCount = 0;
+                        IEnumerator<KeyValuePair<string, JsonNode?>>? properties = null;
+#pragma warning disable CA1031 // Per-node degradation is the design; see the comment above.
+                        try
+                        {
+                            switch (TypeOf(frame.Node))
+                            {
+                                case JsonType.Null:
+                                    scalar = "null";
+                                    break;
+                                case JsonType.Boolean:
+                                    scalar = frame.Node!.GetValue<bool>() ? "true" : "false";
+                                    break;
+                                case JsonType.Number:
+                                    scalar = FormatScalar(frame.Node!);
+                                    break;
+                                case JsonType.String:
+                                    scalar = "\"" + EncodeDefault(ReadString(frame.Node!)) + "\"";
+                                    break;
+                                case JsonType.Array:
+                                    array = frame.Node!.AsArray();
+                                    arrayCount = array.Count;
+                                    if (arrayCount == 0)
+                                    {
+                                        array = null;
+                                        scalar = "[]";
+                                    }
+
+                                    break;
+                                case JsonType.Object:
+                                    var candidate = frame.Node!.AsObject().GetEnumerator();
+                                    try
+                                    {
+                                        if (candidate.MoveNext())
+                                        {
+                                            properties = candidate;
+                                        }
+                                        else
+                                        {
+                                            candidate.Dispose();
+                                            scalar = "{}";
+                                        }
+                                    }
+                                    catch
+                                    {
+                                        candidate.Dispose();
+                                        throw;
+                                    }
+
+                                    break;
+                            }
+                        }
+                        catch (Exception)
+                        {
+                            builder.Append('?');
+                            break;
+                        }
+#pragma warning restore CA1031
+
+                        if (scalar is not null)
+                        {
+                            builder.Append(scalar);
+                        }
+                        else if (array is not null)
+                        {
+                            builder.Append('[');
+                            frames.Push(RawFrame.ForArray(array, index: 0, count: arrayCount));
+                        }
+                        else if (properties is not null)
+                        {
+                            builder.Append('{');
+                            frames.Push(RawFrame.ForObject(properties, hasPendingCurrent: true, hasWritten: false));
+                        }
+                        else
+                        {
+                            builder.Append('?');
+                        }
+
+                        break;
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            while (frames.Count > 0)
+            {
+                frames.Pop().Properties?.Dispose();
+            }
+        }
     }
 }

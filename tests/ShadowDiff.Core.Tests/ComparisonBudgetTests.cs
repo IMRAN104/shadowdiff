@@ -292,6 +292,94 @@ public class ComparisonBudgetTests
     }
 
     [Fact]
+    public void Raw_form_tiebreak_on_wide_ignored_object_bounds_work_and_allocations()
+    {
+        var wide = new JsonObject();
+        for (var i = 0; i < 50_000; i++)
+        {
+            wide[$"property{i}"] = "some string value";
+        }
+
+        var primary = new JsonArray
+        {
+            new JsonObject { ["id"] = 1, ["noise"] = new JsonObject() },
+            new JsonObject { ["id"] = 1, ["noise"] = new JsonObject() },
+        };
+        var shadow = new JsonArray
+        {
+            new JsonObject { ["id"] = 1, ["noise"] = wide },
+            new JsonObject { ["id"] = 1, ["noise"] = new JsonObject() },
+        };
+        var rules = new DiffRules
+        {
+            OrderInsensitiveArrayPaths = PathPattern.ParseAll(["$"]),
+            IgnoredPaths = PathPattern.ParseAll(["$[*].noise"]),
+            MaxTraversalSteps = 10,
+        };
+
+        // Warm-up so JIT/type initialization allocations do not affect the measurement.
+        _ = JsonDiffEngine.Compare(
+            new JsonArray
+            {
+                new JsonObject { ["id"] = 1, ["noise"] = new JsonObject { ["a"] = 1 } },
+                new JsonObject { ["id"] = 1, ["noise"] = new JsonObject() },
+            },
+            new JsonArray
+            {
+                new JsonObject { ["id"] = 1, ["noise"] = new JsonObject { ["a"] = 1 } },
+                new JsonObject { ["id"] = 1, ["noise"] = new JsonObject() },
+            },
+            rules);
+
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        var diffs = JsonDiffEngine.Compare(primary, shadow, rules);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+
+        var marker = Assert.Single(diffs);
+        Assert.Equal(DiffKind.ComparisonTruncated, marker.Kind);
+        Assert.Equal(nameof(ComparisonTruncationReason.MaxTraversalSteps), marker.PrimaryValue);
+
+        // Copying and scheduling all 50,000 properties with encoded keys would allocate megabytes.
+        Assert.True(allocated < 128 * 1024, $"allocated {allocated:N0} bytes");
+    }
+
+    [Fact]
+    public void Raw_form_stops_immediately_on_wide_containers_when_one_step_remains()
+    {
+        var wideObject = new JsonObject();
+        var wideArray = new JsonArray();
+        for (var i = 0; i < 50_000; i++)
+        {
+            wideObject[$"property{i}"] = i;
+            wideArray.Add(i);
+        }
+
+        // Warm-up.
+        _ = JsonValues.RawForm(new JsonObject { ["a"] = 1 }, () => false, out _);
+        _ = JsonValues.RawForm(new JsonArray { 1 }, () => false, out _);
+
+        var objectSteps = 0;
+        var objectAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        var objectRaw = JsonValues.RawForm(wideObject, () => ++objectSteps <= 1, out var objectExceeded);
+        var objectAllocated = GC.GetAllocatedBytesForCurrentThread() - objectAllocBefore;
+
+        Assert.True(objectExceeded);
+        Assert.Equal(string.Empty, objectRaw);
+        Assert.Equal(2, objectSteps);
+        Assert.True(objectAllocated < 16 * 1024, $"allocated {objectAllocated:N0} bytes");
+
+        var arraySteps = 0;
+        var arrayAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        var arrayRaw = JsonValues.RawForm(wideArray, () => ++arraySteps <= 1, out var arrayExceeded);
+        var arrayAllocated = GC.GetAllocatedBytesForCurrentThread() - arrayAllocBefore;
+
+        Assert.True(arrayExceeded);
+        Assert.Equal(string.Empty, arrayRaw);
+        Assert.Equal(2, arraySteps);
+        Assert.True(arrayAllocated < 16 * 1024, $"allocated {arrayAllocated:N0} bytes");
+    }
+
+    [Fact]
     public void Unique_unordered_elements_with_large_ignored_subtrees_do_not_trigger_raw_form()
     {
         var noise = "[" + string.Join(',', Enumerable.Range(0, 500)) + "]";
