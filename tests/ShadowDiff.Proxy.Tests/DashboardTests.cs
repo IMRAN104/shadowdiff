@@ -75,16 +75,58 @@ public class DashboardTests
     [Fact]
     public void Stats_serialize_with_counters_queue_and_endpoint_diffs()
     {
-        var stats = Stats(store =>
-            store.Record("GET", "/orders/1", [new JsonDiff("$.total", DiffKind.ValueMismatch, "42.75", "43")], TestJobs.Epoch));
+        var metrics = new ShadowMetrics();
+        var queue = new ShadowQueue(10, metrics);
+        queue.TryEnqueue(TestJobs.Get());
+        metrics.Dropped();
+        metrics.SkippedNonIdempotent();
+        metrics.SkippedOversize();
+        metrics.SkippedNonJson();
+        metrics.Completed(2);
+        metrics.Truncated(3);
+        metrics.Failed();
+
+        var store = new InMemoryDiffStore(maxEndpoints: 1, maxDiffKeysPerEndpoint: 10, retainExamples: true);
+        store.Record("GET", "/orders/1", [new JsonDiff("$.total", DiffKind.ValueMismatch, "42.75", "43")], TestJobs.Epoch);
+        store.Record("GET", "/overflow", [new JsonDiff("$.x", DiffKind.ValueMismatch, "1", "2")], TestJobs.Epoch);
+
+        var stats = ShadowDiffStats.Create(metrics, queue, store, new FakeTimeProvider(TestJobs.Epoch));
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(stats, WebJson));
         var root = doc.RootElement;
 
-        Assert.Equal(1, root.GetProperty("counters").GetProperty("shadowJobsEnqueued").GetInt64());
-        Assert.Equal(10, root.GetProperty("queue").GetProperty("capacity").GetInt32());
-        var endpoint = root.GetProperty("endpoints")[0];
+        Assert.Equal(TestJobs.Epoch, root.GetProperty("generatedAt").GetDateTimeOffset());
+        Assert.Equal(1, root.GetProperty("rejectedRecords").GetInt64());
+        Assert.True(root.GetProperty("examplesRetained").GetBoolean());
+
+        var counters = root.GetProperty("counters");
+        Assert.Equal(1, counters.GetProperty("shadowJobsEnqueued").GetInt64());
+        Assert.Equal(1, counters.GetProperty("dropped").GetInt64());
+        Assert.Equal(1, counters.GetProperty("skippedNonIdempotent").GetInt64());
+        Assert.Equal(1, counters.GetProperty("skippedOversize").GetInt64());
+        Assert.Equal(1, counters.GetProperty("skippedNonJson").GetInt64());
+        Assert.Equal(1, counters.GetProperty("completed").GetInt64());
+        Assert.Equal(1, counters.GetProperty("truncated").GetInt64());
+        Assert.Equal(1, counters.GetProperty("failed").GetInt64());
+        Assert.Equal(5, counters.GetProperty("totalDiffs").GetInt64());
+
+        var queueJson = root.GetProperty("queue");
+        Assert.Equal(1, queueJson.GetProperty("depth").GetInt32());
+        Assert.Equal(10, queueJson.GetProperty("capacity").GetInt32());
+
+        var endpoint = Assert.Single(root.GetProperty("endpoints").EnumerateArray());
         Assert.Equal("GET /orders/{id}", endpoint.GetProperty("endpoint").GetString());
-        Assert.Equal("ValueMismatch", endpoint.GetProperty("diffs")[0].GetProperty("kind").GetString());
+        Assert.Equal(1, endpoint.GetProperty("compared").GetInt64());
+        Assert.Equal(1, endpoint.GetProperty("withDiffs").GetInt64());
+        Assert.Equal(1, endpoint.GetProperty("totalDiffs").GetInt64());
+
+        var diff = Assert.Single(endpoint.GetProperty("diffs").EnumerateArray());
+        Assert.Equal("$.total", diff.GetProperty("path").GetString());
+        Assert.Equal("ValueMismatch", diff.GetProperty("kind").GetString());
+        Assert.Equal(1, diff.GetProperty("count").GetInt64());
+        Assert.Equal(TestJobs.Epoch, diff.GetProperty("firstSeen").GetDateTimeOffset());
+        Assert.Equal(TestJobs.Epoch, diff.GetProperty("lastSeen").GetDateTimeOffset());
+        Assert.Equal("42.75", diff.GetProperty("examplePrimary").GetString());
+        Assert.Equal("43", diff.GetProperty("exampleShadow").GetString());
     }
 
     private static ShadowDiffStats Stats(Action<InMemoryDiffStore> seed, bool retainExamples = true)

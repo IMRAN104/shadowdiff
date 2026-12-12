@@ -268,7 +268,7 @@ public class ShadowWorkerTests
     {
         // Query strings carry credentials (api keys, signed tokens). The worker's failure
         // log binds the path only: the raw query must never reach a log message.
-        var logger = new MessageCapturingLogger();
+        var logger = new CapturingLogger<ShadowWorker>();
         var worker = new ShadowWorker(
             _queue, new ThrowingShadowClient(), _store, _metrics,
             DiffRules.Default, _time, logger);
@@ -283,15 +283,57 @@ public class ShadowWorkerTests
         Assert.DoesNotContain("api_key", message, StringComparison.Ordinal);
     }
 
-    private sealed class MessageCapturingLogger : ILogger<ShadowWorker>
+    [Fact]
+    public async Task Invalid_json_with_json_content_type_is_skipped_not_recorded_and_logs_path_only()
     {
-        public List<string> Messages { get; } = new();
+        var logger = new CapturingLogger<ShadowWorker>();
+        var client = new FakeShadowClient(_ => TestJobs.Json("{"));
+        var worker = new ShadowWorker(_queue, client, _store, _metrics, DiffRules.Default, _time, logger);
+        var job = TestJobs.Get("/orders/7", """{"id":7}""") with { QueryString = "?token=SECRET-TOKEN" };
 
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => true;
+        await worker.ProcessAsync(job, CancellationToken.None);
 
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            Messages.Add(formatter(state, exception));
+        var counters = _metrics.Snapshot();
+        Assert.Equal(1, counters.SkippedNonJson);
+        Assert.Equal(0, counters.Completed);
+        Assert.Equal(0, counters.Failed);
+        Assert.Empty(_store.GetSnapshot().Endpoints);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Debug, entry.Level);
+        Assert.Contains("/orders/7", entry.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET-TOKEN", entry.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("token", entry.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Throwing_store_counts_failed_once_without_completed_or_truncated_and_worker_survives()
+    {
+        var logger = new CapturingLogger<ShadowWorker>();
+        var store = new ThrowingOnceStore(_store);
+        var client = new FakeShadowClient(_ => TestJobs.Json("""{"a":2,"b":2}"""));
+        var rules = new DiffRules { MaxDiffs = 1 };
+        using var worker = new ShadowWorker(_queue, client, store, _metrics, rules, _time, logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        _queue.TryEnqueue(TestJobs.Get("/orders/1", """{"a":1,"b":1}""") with { QueryString = "?api_key=SECRET-456" });
+        await WaitUntil(() => _metrics.Snapshot().Failed == 1);
+
+        var afterFailure = _metrics.Snapshot();
+        Assert.Equal(1, afterFailure.Failed);
+        Assert.Equal(0, afterFailure.Completed);
+        Assert.Equal(0, afterFailure.Truncated);
+        Assert.Equal(0, afterFailure.TotalDiffs);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Error, entry.Level);
+        Assert.IsType<InvalidOperationException>(entry.Exception);
+        Assert.Contains("/orders/1", entry.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET-456", entry.Message, StringComparison.Ordinal);
+
+        _queue.TryEnqueue(TestJobs.Get("/orders/2", """{"a":2,"b":2}"""));
+        await WaitUntil(() => _metrics.Snapshot().Completed == 1);
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.Single(_store.GetSnapshot().Endpoints);
     }
 
     [Fact]
@@ -459,5 +501,22 @@ public class ShadowWorkerTests
             await Task.Delay(Timeout.Infinite, cancellationToken);
             throw new InvalidOperationException("unreachable");
         }
+    }
+
+    private sealed class ThrowingOnceStore(IDiffStore inner) : IDiffStore
+    {
+        private int _calls;
+
+        public void Record(string method, string path, IReadOnlyList<JsonDiff> diffs, DateTimeOffset observedAt)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                throw new InvalidOperationException("Simulated store failure.");
+            }
+
+            inner.Record(method, path, diffs, observedAt);
+        }
+
+        public DiffStoreSnapshot GetSnapshot() => inner.GetSnapshot();
     }
 }

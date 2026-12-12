@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using ShadowDiff.Proxy.Queueing;
 using ShadowDiff.Proxy.Shadowing;
 
@@ -46,5 +47,21 @@ internal sealed class FakeShadowClient(Func<ShadowJob, ShadowResponse> respond) 
     {
         Received.Enqueue(job);
         return Task.FromResult(respond(job));
+    }
+}
+
+internal sealed class CapturingLogger<T> : ILogger<T>
+{
+    public List<(LogLevel Level, Exception? Exception, string Message)> Entries { get; } = [];
+    public List<string> Messages { get; } = [];
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        var message = formatter(state, exception);
+        Entries.Add((logLevel, exception, message));
+        Messages.Add(message);
     }
 }

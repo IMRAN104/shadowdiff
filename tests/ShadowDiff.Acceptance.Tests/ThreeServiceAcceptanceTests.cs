@@ -56,6 +56,18 @@ public sealed class ThreeServiceAcceptanceTests
 
         var coupon = Assert.Single(orders.Diffs, d => d.Path == "$.couponCode");
         Assert.Equal(DiffKind.NullMismatch, coupon.Kind);
+        Assert.Equal("null", coupon.ExamplePrimary);
+        Assert.Equal("\"\"", coupon.ExampleShadow);
+
+        // Verify the real proxy serializes DiffKind enums as strings on the wire.
+        using var rawReq = new HttpRequestMessage(HttpMethod.Get, "/shadowdiff/stats");
+        rawReq.Headers.Authorization = new AuthenticationHeaderValue(
+            "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("acceptance:" + ThreeServiceHost.DiagnosticsKey)));
+        using var rawResp = await host.Client.SendAsync(rawReq);
+        Assert.Equal(HttpStatusCode.OK, rawResp.StatusCode);
+        var rawJson = await rawResp.Content.ReadAsStringAsync();
+        Assert.Contains("\"kind\":\"ValueMismatch\"", rawJson, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"NullMismatch\"", rawJson, StringComparison.Ordinal);
     }
 
     [Fact]

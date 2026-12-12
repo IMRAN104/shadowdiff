@@ -314,39 +314,45 @@ public class HttpShadowClientTests
         // The body read is aborted by the deadline, but the stream surfaces the abort as an
         // IOException rather than an OperationCanceledException. Attribution must follow the
         // token, not the exception type: this is a timeout, not a BodyReadFailed response.
+        var time = new FakeTimeProvider();
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var client = CreateClient(new StubHandler(_ =>
         {
-            var content = new StreamContent(new CancelSurfacingAsIoStream());
+            var content = new StreamContent(new CancelSurfacingAsIoStream(readStarted));
             content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = content });
-        }), ShortTimeout);
+        }), ShortTimeout, time: time);
 
-        var stopwatch = Stopwatch.StartNew();
-        await Assert.ThrowsAsync<TimeoutException>(() => client.SendAsync(TestJobs.Get(), CancellationToken.None));
-        stopwatch.Stop();
+        var sendTask = client.SendAsync(TestJobs.Get(), CancellationToken.None);
+        await readStarted.Task.WaitAsync(WellUnderStall);
 
-        Assert.True(
-            stopwatch.Elapsed >= TimeSpan.FromMilliseconds(100) && stopwatch.Elapsed < WellUnderStall,
-            $"Took {stopwatch.Elapsed}, expected about {ShortTimeout}.");
+        time.Advance(ShortTimeout - TimeSpan.FromMilliseconds(1));
+        await Task.Yield();
+        Assert.False(sendTask.IsCompleted);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        await Assert.ThrowsAsync<TimeoutException>(() => sendTask.WaitAsync(WellUnderStall));
     }
 
     [Fact]
     public async Task Caller_cancellation_surfacing_as_an_io_exception_still_propagates_as_cancellation()
     {
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var client = CreateClient(new StubHandler(_ =>
         {
-            var content = new StreamContent(new CancelSurfacingAsIoStream());
+            var content = new StreamContent(new CancelSurfacingAsIoStream(readStarted));
             content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = content });
         }), TimeSpan.FromSeconds(30));
-        using var shutdown = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        using var shutdown = new CancellationTokenSource();
 
-        var stopwatch = Stopwatch.StartNew();
-        var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.SendAsync(TestJobs.Get(), shutdown.Token));
-        stopwatch.Stop();
+        var sendTask = client.SendAsync(TestJobs.Get(), shutdown.Token);
+        await readStarted.Task.WaitAsync(WellUnderStall);
+        await shutdown.CancelAsync();
+
+        var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sendTask.WaitAsync(WellUnderStall));
 
         Assert.Equal(shutdown.Token, ex.CancellationToken);
-        Assert.True(stopwatch.Elapsed < WellUnderStall, $"Took {stopwatch.Elapsed}.");
     }
 
     [Fact]
@@ -354,7 +360,7 @@ public class HttpShadowClientTests
     {
         // When a body read fails after headers, log the exception at Warning before
         // flagging the response BodyReadFailed so the cause is not lost.
-        var logger = new CapturingLogger();
+        var logger = new CapturingLogger<HttpShadowClient>();
         var client = CreateClient(new StubHandler(_ =>
         {
             var content = new StreamContent(new ThrowingStream());
@@ -375,7 +381,7 @@ public class HttpShadowClientTests
     {
         // Query strings carry credentials (api keys, signed tokens). Log templates bind
         // the path only: the raw query must never reach a log message.
-        var logger = new CapturingLogger();
+        var logger = new CapturingLogger<HttpShadowClient>();
         var client = CreateClient(new StubHandler(_ =>
         {
             var content = new StreamContent(new ThrowingStream());
@@ -413,21 +419,6 @@ public class HttpShadowClientTests
             ShadowTimeout = shadowTimeout,
             MaxBodyBytes = maxBodyBytes,
         }), logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<HttpShadowClient>.Instance, time);
-
-    private sealed class CapturingLogger : ILogger<HttpShadowClient>
-    {
-        public List<(LogLevel Level, Exception? Exception)> Entries { get; } = new();
-        public List<string> Messages { get; } = new();
-
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            Entries.Add((logLevel, exception));
-            Messages.Add(formatter(state, exception));
-        }
-    }
 
     private sealed class StubFactory(HttpMessageHandler handler) : IHttpClientFactory
     {
@@ -508,7 +499,7 @@ public class HttpShadowClientTests
     /// Body stream whose read waits for the read token to be cancelled and then surfaces the
     /// abort as an <see cref="IOException"/> — how real HTTP stacks report some aborted reads.
     /// </summary>
-    private sealed class CancelSurfacingAsIoStream : Stream
+    private sealed class CancelSurfacingAsIoStream(TaskCompletionSource readStarted) : Stream
     {
         public override bool CanRead => true;
         public override bool CanSeek => false;
@@ -518,6 +509,7 @@ public class HttpShadowClientTests
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            readStarted.TrySetResult();
             try
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);

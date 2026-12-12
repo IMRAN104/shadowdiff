@@ -1,5 +1,8 @@
+using System.Net;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
+using Microsoft.Extensions.Options;
 using ShadowDiff.Core.Diffing;
 using ShadowDiff.Proxy.Shadowing;
 using ShadowDiff.Proxy.Storage;
@@ -77,5 +80,43 @@ public class ServiceRegistrationTests
         var shadowClient = provider.GetRequiredService<IShadowClient>();
 
         Assert.IsType<HttpShadowClient>(shadowClient);
+    }
+
+    [Fact]
+    public void Shadow_http_client_disables_redirects_cookies_and_decompression()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ShadowDiff:ShadowBaseUrl"] = "http://localhost:8082/",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddShadowDiff(configuration);
+        using var provider = services.BuildServiceProvider();
+
+        var factoryOptions = provider.GetRequiredService<IOptionsMonitor<HttpClientFactoryOptions>>()
+            .Get(HttpShadowClient.ClientName);
+        var builder = new InspectingHandlerBuilder(provider);
+        foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+        {
+            action(builder);
+        }
+
+        using var handler = Assert.IsType<SocketsHttpHandler>(builder.PrimaryHandler);
+        Assert.False(handler.AllowAutoRedirect);
+        Assert.False(handler.UseCookies);
+        Assert.Equal(DecompressionMethods.None, handler.AutomaticDecompression);
+        Assert.Equal(TimeSpan.FromMinutes(2), handler.PooledConnectionLifetime);
+    }
+
+    private sealed class InspectingHandlerBuilder(IServiceProvider services) : HttpMessageHandlerBuilder
+    {
+        public override string? Name { get; set; }
+        public override HttpMessageHandler PrimaryHandler { get; set; } = null!;
+        public override IList<DelegatingHandler> AdditionalHandlers { get; } = [];
+        public override IServiceProvider Services => services;
+        public override HttpMessageHandler Build() => PrimaryHandler;
     }
 }

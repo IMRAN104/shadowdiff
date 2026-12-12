@@ -122,7 +122,13 @@ public class InMemoryDiffStoreTests
         store.Record("GET", "/x", [new JsonDiff("$.a", DiffKind.ValueMismatch, "1", "2")], T0);
         store.Record("GET", "/x", [new JsonDiff("$.a", DiffKind.TypeMismatch, "1", "\"1\"")], T0);
 
-        Assert.Equal(2, Assert.Single(store.GetSnapshot().Endpoints).Diffs.Count);
+        var diffs = Assert.Single(store.GetSnapshot().Endpoints).Diffs;
+        Assert.Equal(
+            [
+                ("$.a", DiffKind.ValueMismatch, 1L),
+                ("$.a", DiffKind.TypeMismatch, 1L),
+            ],
+            diffs.Select(d => (d.Path, d.Kind, d.Count)));
     }
 
     [Fact]
