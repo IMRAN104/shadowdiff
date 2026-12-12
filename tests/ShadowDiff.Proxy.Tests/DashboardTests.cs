@@ -73,6 +73,32 @@ public class DashboardTests
     }
 
     [Fact]
+    public void Wraps_tables_in_scrollable_containers_with_viewport_meta()
+    {
+        var html = DashboardRenderer.Render(Stats(store =>
+            store.Record("GET", "/orders/1", [new JsonDiff("$.total", DiffKind.ValueMismatch, "42.75", "43")], TestJobs.Epoch)));
+
+        Assert.Contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">", html, StringComparison.Ordinal);
+        Assert.Contains(".table-wrap { overflow-x: auto;", html, StringComparison.Ordinal);
+        Assert.Equal(2, CountOccurrences(html, "<table>"));
+        Assert.Equal(2, CountOccurrences(html, "<div class=\"table-wrap\">\n<table>"));
+        Assert.Equal(2, CountOccurrences(html, "</table>\n</div>"));
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
+    }
+
+    [Fact]
     public void Stats_serialize_with_counters_queue_and_endpoint_diffs()
     {
         var metrics = new ShadowMetrics();

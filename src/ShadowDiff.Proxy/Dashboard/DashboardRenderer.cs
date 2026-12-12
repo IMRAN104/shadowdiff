@@ -23,26 +23,32 @@ public static class DashboardRenderer
             <html lang="en">
             <head>
             <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
             <meta http-equiv="refresh" content="{{RefreshSeconds}}">
             <title>ShadowDiff</title>
             <style>
             body { font-family: system-ui, sans-serif; margin: 2rem; color: #222; }
-            table { border-collapse: collapse; margin-bottom: 1.5rem; }
+            .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin-bottom: 1.5rem; max-width: 100%; }
+            table { border-collapse: collapse; }
             th, td { border: 1px solid #ccc; padding: .3rem .6rem; text-align: left; vertical-align: top; }
             th { background: #f3f3f3; }
             td.num { text-align: right; }
             code { font-size: .9em; }
+            h3 { overflow-wrap: anywhere; }
             .ok { color: #2a7a2a; }
+            @media (max-width: 640px) { body { margin: 1rem; } }
             </style>
             </head>
             <body>
             <h1>ShadowDiff</h1>
             <p>Generated {{Encode(Format(stats.GeneratedAt))}} &middot; auto-refresh {{RefreshSeconds}}s &middot; <a href="/shadowdiff/stats">JSON</a></p>
             <h2>Pipeline</h2>
+            <div class="table-wrap">
             <table>
             <tr><th>Enqueued</th><th>Dropped (queue full)</th><th>Skipped non-idempotent</th><th>Skipped oversize</th><th>Skipped non-JSON</th><th>Completed</th><th>Truncated (over budget)</th><th>Failed</th><th>Total diffs</th><th>Queue</th></tr>
             <tr><td class="num">{{c.ShadowJobsEnqueued}}</td><td class="num">{{c.Dropped}}</td><td class="num">{{c.SkippedNonIdempotent}}</td><td class="num">{{c.SkippedOversize}}</td><td class="num">{{c.SkippedNonJson}}</td><td class="num">{{c.Completed}}</td><td class="num">{{c.Truncated}}</td><td class="num">{{c.Failed}}</td><td class="num">{{c.TotalDiffs}}</td><td class="num">{{stats.Queue.Depth}} / {{stats.Queue.Capacity}}</td></tr>
             </table>
+            </div>
             <h2>Endpoints</h2>
 
             """);
@@ -63,7 +69,7 @@ public static class DashboardRenderer
                 continue;
             }
 
-            html.Append("<table>\n<tr><th>JSON path</th><th>Kind</th><th>Count</th><th>Primary (latest)</th><th>Shadow (latest)</th><th>First seen</th><th>Last seen</th></tr>\n");
+            html.Append("<div class=\"table-wrap\">\n<table>\n<tr><th>JSON path</th><th>Kind</th><th>Count</th><th>Primary (latest)</th><th>Shadow (latest)</th><th>First seen</th><th>Last seen</th></tr>\n");
             var missingLabel = stats.ExamplesRetained ? "(absent)" : "(not retained)";
             foreach (var d in endpoint.Diffs)
             {
@@ -71,7 +77,7 @@ public static class DashboardRenderer
                     $"<tr><td><code>{Encode(d.Path)}</code></td><td>{d.Kind}</td><td class=\"num\">{d.Count}</td><td><code>{Encode(d.ExamplePrimary ?? missingLabel)}</code></td><td><code>{Encode(d.ExampleShadow ?? missingLabel)}</code></td><td>{Encode(Format(d.FirstSeen))}</td><td>{Encode(Format(d.LastSeen))}</td></tr>\n");
             }
 
-            html.Append("</table>\n");
+            html.Append("</table>\n</div>\n");
         }
 
         html.Append(CultureInfo.InvariantCulture,
