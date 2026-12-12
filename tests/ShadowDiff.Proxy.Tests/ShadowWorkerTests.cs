@@ -80,6 +80,34 @@ public class ShadowWorkerTests
     }
 
     [Fact]
+    public async Task Text_plain_shadow_with_json_payload_is_skipped_as_non_json()
+    {
+        var client = new FakeShadowClient(_ => new ShadowResponse(200, "text/plain", null, "42"u8.ToArray()));
+        var worker = CreateWorker(client);
+
+        await worker.ProcessAsync(TestJobs.Get(body: "42"), CancellationToken.None);
+
+        var counters = _metrics.Snapshot();
+        Assert.Equal(1, counters.SkippedNonJson);
+        Assert.Equal(0, counters.Completed);
+        Assert.Empty(_store.GetSnapshot().Endpoints);
+    }
+
+    [Fact]
+    public async Task Problem_json_shadow_content_type_is_compared()
+    {
+        var client = new FakeShadowClient(_ => new ShadowResponse(200, "application/problem+json", null, """{"id":2}"""u8.ToArray()));
+        var worker = CreateWorker(client);
+
+        await worker.ProcessAsync(TestJobs.Get(body: """{"id":1}"""), CancellationToken.None);
+
+        var counters = _metrics.Snapshot();
+        Assert.Equal(1, counters.Completed);
+        Assert.Equal(1, counters.TotalDiffs);
+        Assert.Equal(0, counters.SkippedNonJson);
+    }
+
+    [Fact]
     public async Task Encoded_shadow_body_is_counted_not_diffed()
     {
         var client = new FakeShadowClient(_ => new ShadowResponse(200, "application/json", "gzip", new byte[] { 0x1f, 0x8b }));

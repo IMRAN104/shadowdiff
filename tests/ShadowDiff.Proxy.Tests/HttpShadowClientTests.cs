@@ -253,27 +253,6 @@ public class HttpShadowClientTests
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
     }
 
-    [Fact]
-    public async Task Two_argument_constructor_still_compiles_and_sends()
-    {
-        // F8b added the logger parameter; the original two-argument constructor remains
-        // as a forwarding overload so existing callers and binaries keep working.
-        var handler = new StubHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent("""{"id":1}""", System.Text.Encoding.UTF8, "application/json"),
-        }));
-        var client = new HttpShadowClient(new StubFactory(handler), Microsoft.Extensions.Options.Options.Create(new ShadowDiffOptions
-        {
-            ShadowBaseUrl = "http://shadow.test",
-            ShadowTimeout = TimeSpan.FromSeconds(30),
-        }));
-
-        var response = await client.SendAsync(TestJobs.Get(), CancellationToken.None);
-
-        Assert.Equal(200, response.StatusCode);
-        Assert.False(response.BodyReadFailed);
-    }
-
     private static HttpShadowClient CreateClient(HttpMessageHandler handler, TimeSpan shadowTimeout, ILogger<HttpShadowClient>? logger = null) =>
         new(new StubFactory(handler), Microsoft.Extensions.Options.Options.Create(new ShadowDiffOptions
         {

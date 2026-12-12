@@ -28,12 +28,6 @@ public sealed partial class HttpShadowClient : IShadowClient
     private readonly TimeSpan _timeout;
     private readonly ILogger<HttpShadowClient> _logger;
 
-    /// <summary>Compatibility constructor (no logging): kept so existing two-argument callers and binaries keep working.</summary>
-    public HttpShadowClient(IHttpClientFactory factory, IOptions<ShadowDiffOptions> options)
-        : this(factory, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<HttpShadowClient>.Instance)
-    {
-    }
-
     public HttpShadowClient(IHttpClientFactory factory, IOptions<ShadowDiffOptions> options, ILogger<HttpShadowClient> logger)
     {
         ArgumentNullException.ThrowIfNull(options);

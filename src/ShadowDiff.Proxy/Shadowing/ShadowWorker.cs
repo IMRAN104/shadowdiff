@@ -1,4 +1,5 @@
 using ShadowDiff.Core.Diffing;
+using ShadowDiff.Proxy.Capture;
 using ShadowDiff.Proxy.Queueing;
 using ShadowDiff.Proxy.Storage;
 
@@ -140,7 +141,8 @@ public sealed partial class ShadowWorker : BackgroundService
         {
             diffs = [];
         }
-        else if (!IsIdentityEncoded(shadow.ContentEncoding))
+        else if (!IsIdentityEncoded(shadow.ContentEncoding)
+            || !ShadowTeeMiddleware.IsJsonContentType(shadow.ContentType))
         {
             _metrics.SkippedNonJson();
             return;

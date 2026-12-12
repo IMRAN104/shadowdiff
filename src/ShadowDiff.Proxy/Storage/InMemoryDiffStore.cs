@@ -46,7 +46,10 @@ public sealed class InMemoryDiffStore : IDiffStore
         {
             // Strip literal values at retention time: paths, kinds and counts are kept,
             // example payloads (which can hold other users' data) never enter the store.
-            diffs = diffs.Select(static d => d with { PrimaryValue = null, ShadowValue = null }).ToList();
+            // ComparisonTruncated markers carry only the budget enum name, never user data.
+            diffs = diffs.Select(static d => d.Kind == DiffKind.ComparisonTruncated
+                ? d
+                : d with { PrimaryValue = null, ShadowValue = null }).ToList();
         }
 
         var key = EndpointNormalizer.EndpointKey(method, path);

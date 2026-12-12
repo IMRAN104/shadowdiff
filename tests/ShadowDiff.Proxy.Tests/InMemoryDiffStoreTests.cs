@@ -59,6 +59,26 @@ public class InMemoryDiffStoreTests
     }
 
     [Fact]
+    public void Truncation_marker_preserves_budget_reason_when_examples_are_off()
+    {
+        var store = new InMemoryDiffStore();
+
+        store.Record("GET", "/orders/1", [
+            new JsonDiff("$.email", DiffKind.ValueMismatch, "\"alice@example.com\"", "\"bob@example.com\""),
+            new JsonDiff("$", DiffKind.ComparisonTruncated, "MaxDiffs", null),
+        ], T0);
+
+        var diffs = Assert.Single(store.GetSnapshot().Endpoints).Diffs;
+        var valueDiff = Assert.Single(diffs, d => d.Kind == DiffKind.ValueMismatch);
+        Assert.Null(valueDiff.ExamplePrimary);
+        Assert.Null(valueDiff.ExampleShadow);
+
+        var marker = Assert.Single(diffs, d => d.Kind == DiffKind.ComparisonTruncated);
+        Assert.Equal("MaxDiffs", marker.ExamplePrimary);
+        Assert.Null(marker.ExampleShadow);
+    }
+
+    [Fact]
     public void Examples_are_retained_only_when_enabled()
     {
         var store = RetainingStore();
