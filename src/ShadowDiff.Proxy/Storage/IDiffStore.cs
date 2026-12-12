@@ -15,7 +15,9 @@ public interface IDiffStore
 /// <param name="Endpoints">Per-endpoint aggregates.</param>
 /// <param name="RejectedRecords">Diffs not stored because a cardinality cap was reached.</param>
 /// <param name="ExamplesRetained">
-/// Whether example values are kept. When <see langword="false"/> (the default) every example is <see langword="null"/>.
+/// Whether example values are kept. When <see langword="false"/> (the default) example payloads are <see langword="null"/>,
+/// except that <see cref="DiffKind.ComparisonTruncated"/> markers may keep a recognized
+/// <see cref="ComparisonTruncationReason"/> budget name in <see cref="DiffAggregateSnapshot.ExamplePrimary"/>.
 /// </param>
 public sealed record DiffStoreSnapshot(IReadOnlyList<EndpointSnapshot> Endpoints, long RejectedRecords, bool ExamplesRetained);
 

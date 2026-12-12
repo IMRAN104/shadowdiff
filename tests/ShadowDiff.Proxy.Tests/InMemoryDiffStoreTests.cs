@@ -58,14 +58,17 @@ public class InMemoryDiffStoreTests
         Assert.Null(diff.ExampleShadow);
     }
 
-    [Fact]
-    public void Truncation_marker_preserves_budget_reason_when_examples_are_off()
+    [Theory]
+    [InlineData(nameof(ComparisonTruncationReason.MaxDiffs))]
+    [InlineData(nameof(ComparisonTruncationReason.MaxOutputBytes))]
+    [InlineData(nameof(ComparisonTruncationReason.MaxTraversalSteps))]
+    public void Truncation_marker_preserves_recognized_budget_reason_and_strips_shadow_when_examples_are_off(string reason)
     {
         var store = new InMemoryDiffStore();
 
         store.Record("GET", "/orders/1", [
             new JsonDiff("$.email", DiffKind.ValueMismatch, "\"alice@example.com\"", "\"bob@example.com\""),
-            new JsonDiff("$", DiffKind.ComparisonTruncated, "MaxDiffs", null),
+            new JsonDiff("$", DiffKind.ComparisonTruncated, reason, "\"secret-shadow\""),
         ], T0);
 
         var diffs = Assert.Single(store.GetSnapshot().Endpoints).Diffs;
@@ -74,7 +77,27 @@ public class InMemoryDiffStoreTests
         Assert.Null(valueDiff.ExampleShadow);
 
         var marker = Assert.Single(diffs, d => d.Kind == DiffKind.ComparisonTruncated);
-        Assert.Equal("MaxDiffs", marker.ExamplePrimary);
+        Assert.Equal(reason, marker.ExamplePrimary);
+        Assert.Null(marker.ExampleShadow);
+    }
+
+    [Theory]
+    [InlineData("\"alice@example.com\"")]
+    [InlineData(nameof(ComparisonTruncationReason.None))]
+    [InlineData("maxdiffs")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void Truncation_marker_strips_unrecognized_primary_and_shadow_values_when_examples_are_off(string? forgedPrimary)
+    {
+        var store = new InMemoryDiffStore();
+
+        store.Record("GET", "/orders/1", [
+            new JsonDiff("$", DiffKind.ComparisonTruncated, forgedPrimary, "\"secret-shadow\""),
+        ], T0);
+
+        var marker = Assert.Single(Assert.Single(store.GetSnapshot().Endpoints).Diffs);
+        Assert.Equal(DiffKind.ComparisonTruncated, marker.Kind);
+        Assert.Null(marker.ExamplePrimary);
         Assert.Null(marker.ExampleShadow);
     }
 

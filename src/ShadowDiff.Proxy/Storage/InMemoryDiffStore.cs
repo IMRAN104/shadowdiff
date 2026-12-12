@@ -46,10 +46,8 @@ public sealed class InMemoryDiffStore : IDiffStore
         {
             // Strip literal values at retention time: paths, kinds and counts are kept,
             // example payloads (which can hold other users' data) never enter the store.
-            // ComparisonTruncated markers carry only the budget enum name, never user data.
-            diffs = diffs.Select(static d => d.Kind == DiffKind.ComparisonTruncated
-                ? d
-                : d with { PrimaryValue = null, ShadowValue = null }).ToList();
+            // ComparisonTruncated markers may keep only a recognized budget enum name on the primary side.
+            diffs = diffs.Select(static d => StripExamples(d)).ToList();
         }
 
         var key = EndpointNormalizer.EndpointKey(method, path);
@@ -84,6 +82,22 @@ public sealed class InMemoryDiffStore : IDiffStore
             .ToList();
         return new DiffStoreSnapshot(endpoints, Interlocked.Read(ref _rejected), _retainExamples);
     }
+
+    private static JsonDiff StripExamples(JsonDiff diff)
+    {
+        if (diff.Kind == DiffKind.ComparisonTruncated)
+        {
+            var reason = IsRecognizedTruncationReason(diff.PrimaryValue) ? diff.PrimaryValue : null;
+            return diff with { PrimaryValue = reason, ShadowValue = null };
+        }
+
+        return diff with { PrimaryValue = null, ShadowValue = null };
+    }
+
+    private static bool IsRecognizedTruncationReason(string? value) =>
+        value is nameof(ComparisonTruncationReason.MaxDiffs)
+            or nameof(ComparisonTruncationReason.MaxOutputBytes)
+            or nameof(ComparisonTruncationReason.MaxTraversalSteps);
 
     private sealed class EndpointAggregate(string endpoint)
     {

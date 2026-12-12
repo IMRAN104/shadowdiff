@@ -9,7 +9,10 @@ namespace ShadowDiff.Proxy.Dashboard;
 /// <param name="Queue">Current queue depth and capacity.</param>
 /// <param name="RejectedRecords">Diffs not stored because a store cardinality cap was reached.</param>
 /// <param name="Endpoints">Per-endpoint drift, most diffs first.</param>
-/// <param name="ExamplesRetained">Whether example values are kept (<c>RetainExamples</c>); otherwise they are <see langword="null"/>.</param>
+/// <param name="ExamplesRetained">
+/// Whether example values are kept (<c>RetainExamples</c>); otherwise payloads are <see langword="null"/>
+/// (except recognized budget names on <c>ComparisonTruncated</c> markers).
+/// </param>
 public sealed record ShadowDiffStats(
     DateTimeOffset GeneratedAt,
     ShadowCounters Counters,
