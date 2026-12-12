@@ -20,6 +20,9 @@ jobs:
       - name: Restore
         run: dotnet restore ShadowDiff.sln
 
+      - name: Verify formatting
+        run: dotnet format ShadowDiff.sln --verify-no-changes --no-restore
+
       - name: Build
         run: dotnet build ShadowDiff.sln -c Release --no-restore
 
