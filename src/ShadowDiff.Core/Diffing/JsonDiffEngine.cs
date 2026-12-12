@@ -183,6 +183,7 @@ public static class JsonDiffEngine
     private sealed class Walker(DiffRules rules)
     {
         private const string TooDeepToDisplay = "<value too deep to display>";
+        private const int MaxSpeculativePairs = 256;
 
         private readonly List<PathSegment> _path = [];
         private readonly List<PathSegment> _shadowPath = [];
@@ -409,7 +410,7 @@ public static class JsonDiffEngine
             // remaining list per pair (quadratic slot moves at body-cap array sizes). Each
             // pairing decision charges the traversal budget like every other loop.
             var taken = new HashSet<int>();
-            var speculate = (long)sortedPrimary.Count * remainingShadow.Count <= 256;
+            var speculate = (long)sortedPrimary.Count * remainingShadow.Count <= MaxSpeculativePairs;
             var head = 0;
 
             foreach (var i in sortedPrimary)

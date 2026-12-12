@@ -26,17 +26,16 @@ public class DiffKindTests
             Single("""{"active":true}""", """{"active":false}"""));
 
     [Theory]
-    [InlineData("\"1\"", "1")]
-    [InlineData("true", "\"true\"")]
-    [InlineData("{}", "[]")]
-    [InlineData("[1]", "1")]
-    [InlineData("0", "false")]
-    [InlineData("{\"a\":1}", "\"{\\\"a\\\":1}\"")]
-    public void TypeMismatch_for_different_json_types(string primary, string shadow)
+    [InlineData("\"1\"", "1", "\"1\"", "1")]
+    [InlineData("true", "\"true\"", "true", "\"true\"")]
+    [InlineData("{}", "[]", "{}", "[]")]
+    [InlineData("[1]", "1", "[1]", "1")]
+    [InlineData("0", "false", "0", "false")]
+    [InlineData("{\"a\":1}", "\"{\\\"a\\\":1}\"", "{\"a\":1}", "\"{\\\"a\\\":1}\"")]
+    public void TypeMismatch_for_different_json_types(string primary, string shadow, string expectedPrimary, string expectedShadow)
     {
         var diff = Single($$"""{"v":{{primary}}}""", $$"""{"v":{{shadow}}}""");
-        Assert.Equal(DiffKind.TypeMismatch, diff.Kind);
-        Assert.Equal("$.v", diff.Path);
+        Assert.Equal(new JsonDiff("$.v", DiffKind.TypeMismatch, expectedPrimary, expectedShadow), diff);
     }
 
     [Fact]
@@ -83,8 +82,28 @@ public class DiffKindTests
             Single("""{"address":{"city":"X"}}""", """{"address":null}"""));
 
     [Fact]
-    public void Every_diff_kind_is_covered() =>
-        Assert.Equal(7, Enum.GetValues<DiffKind>().Length);
+    public void Every_diff_kind_is_produced_by_engine()
+    {
+        var produced = new HashSet<DiffKind>();
+        var main = Diff(
+            """{"val":1,"type":1,"missing":1,"arr":[1,2],"nil":null}""",
+            """{"val":2,"type":"1","extra":1,"arr":[1],"nil":""}""");
+        foreach (var diff in main)
+        {
+            produced.Add(diff.Kind);
+        }
+
+        var truncated = JsonDiffEngine.CompareJson(
+            """{"a":1,"b":1}""",
+            """{"a":2,"b":2}""",
+            new DiffRules { MaxDiffs = 1 });
+        foreach (var diff in truncated.Diffs)
+        {
+            produced.Add(diff.Kind);
+        }
+
+        Assert.Equal(Enum.GetValues<DiffKind>().ToHashSet(), produced);
+    }
 
     [Fact]
     public void JsonValue_holding_json_null_is_treated_as_null()

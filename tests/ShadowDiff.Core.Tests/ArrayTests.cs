@@ -33,8 +33,18 @@ public class ArrayTests
     {
         var rules = Unordered("$.a");
         Assert.Empty(Diff("""{"a":[1,2]}""", """{"a":[2,1]}""", rules));
-        Assert.Equal(2, Diff("""{"b":[1,2]}""", """{"b":[2,1]}""", rules).Count);
-        Assert.Equal(2, Diff("""{"a":[[1,2]]}""", """{"a":[[2,1]]}""", rules).Count);
+        Assert.Equal(
+            [
+                new JsonDiff("$.b[0]", DiffKind.ValueMismatch, "1", "2"),
+                new JsonDiff("$.b[1]", DiffKind.ValueMismatch, "2", "1"),
+            ],
+            Diff("""{"b":[1,2]}""", """{"b":[2,1]}""", rules));
+        Assert.Equal(
+            [
+                new JsonDiff("$.a[0][0]", DiffKind.ValueMismatch, "1", "2"),
+                new JsonDiff("$.a[0][1]", DiffKind.ValueMismatch, "2", "1"),
+            ],
+            Diff("""{"a":[[1,2]]}""", """{"a":[[2,1]]}""", rules));
     }
 
     [Fact]

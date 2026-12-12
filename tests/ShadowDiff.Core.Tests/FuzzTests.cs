@@ -118,14 +118,18 @@ public class FuzzTests
         {
             // A small pool of values makes equal and unequal pairs both common.
             var pool = Enumerable.Range(0, 4).Select(_ => Gen.RandomNumber(r)).ToArray();
-            var x = Gen.RenderNumber(pool[r.Next(pool.Length)], r);
-            var y = Gen.RenderNumber(r.Next(4) == 0 ? Gen.Near(pool[0], r) : pool[r.Next(pool.Length)], r);
+            var nx = pool[r.Next(pool.Length)];
+            var ny = r.Next(4) == 0 ? Gen.Near(pool[0], r) : pool[r.Next(pool.Length)];
+            var x = Gen.RenderNumber(nx, r);
+            var y = Gen.RenderNumber(ny, r);
+            var modelEqual = ModelEqual(nx, ny);
             return (Input: $"{x}\n{y}", Check: () =>
             {
                 var canonicalEqual = string.Equals(
                     JsonNumber.Parse(x).ToCanonicalString(), JsonNumber.Parse(y).ToCanonicalString(), StringComparison.Ordinal);
                 var parsedEqual = JsonNumber.Parse(x).Equals(JsonNumber.Parse(y));
-                if (canonicalEqual != parsedEqual) return $"canonical equality {canonicalEqual} but parsed equality {parsedEqual}";
+                if (parsedEqual != modelEqual) return $"model equality {modelEqual} but parsed equality {parsedEqual}";
+                if (canonicalEqual != modelEqual) return $"model equality {modelEqual} but canonical equality {canonicalEqual}";
 
                 foreach (var (p, s) in ValueOnlyDocs(x, y))
                 {
@@ -134,12 +138,12 @@ public class FuzzTests
                         var ab = Diff(p, s, rules).Count == 0;
                         var ba = Diff(s, p, rules).Count == 0;
                         if (ab != ba) return $"{p} vs {s} (tolerance {rules.NumericTolerance}): a→b empty={ab}, b→a empty={ba}";
-                        if (rules.NumericTolerance == 0m && ab != parsedEqual)
+                        if (rules.NumericTolerance == 0m && ab != modelEqual)
                         {
-                            return $"{p} vs {s}: diff empty={ab} but numbers parse equal={parsedEqual}";
+                            return $"{p} vs {s}: diff empty={ab} but model equal={modelEqual}";
                         }
 
-                        if (rules.NumericTolerance > 0m && parsedEqual && !ab) return $"{p} vs {s}: equal numbers differ under tolerance";
+                        if (rules.NumericTolerance > 0m && modelEqual && !ab) return $"{p} vs {s}: equal numbers differ under tolerance";
                     }
                 }
 
@@ -147,6 +151,24 @@ public class FuzzTests
             }
             );
         });
+
+    private static bool ModelEqual(Gen.NumberValue a, Gen.NumberValue b)
+    {
+        static (int Sign, string Digits, BigInteger Exp) Normalize(Gen.NumberValue n)
+        {
+            var digits = n.Digits.TrimStart('0');
+            if (digits.Length == 0)
+            {
+                return (0, string.Empty, BigInteger.Zero);
+            }
+
+            var trimmed = digits.TrimEnd('0');
+            var trailingZeros = digits.Length - trimmed.Length;
+            return (n.Negative ? -1 : 1, trimmed, n.Exponent + trailingZeros);
+        }
+
+        return Normalize(a) == Normalize(b);
+    }
 
     // ---------------------------------------------------------------- 4. permutation invariance
 

@@ -188,8 +188,63 @@ public class ComparisonBudgetTests
         var result = JsonDiffEngine.CompareJson("[1,2]", "[3,4]", rules);
 
         Assert.False(result.IsTruncated);
-        Assert.Equal(2, result.Diffs.Count);
-        Assert.All(result.Diffs, d => Assert.Equal(DiffKind.ValueMismatch, d.Kind));
+        Assert.Equal(
+            [
+                new JsonDiff("$[0]", DiffKind.ValueMismatch, "1", "3"),
+                new JsonDiff("$[1]", DiffKind.ValueMismatch, "2", "4"),
+            ],
+            result.Diffs);
+    }
+
+    [Fact]
+    public void Leftover_pairing_speculates_at_the_256_pair_cap()
+    {
+        // 16 x 16 = 256 leftover pairs is at the cap, so speculative fewest-diffs pairing runs:
+        // k00..k14 each pair with their matching id (1 diff on .w) and k15 pairs with a00 (3 diffs).
+        const int n = 16;
+        var (primary, shadow) = ShiftedLeftovers(n);
+        var rules = DiffRules.Create(orderInsensitiveArrayPaths: ["$"]);
+
+        var diffs = JsonDiffEngine.CompareJson(primary, shadow, rules).Diffs;
+
+        Assert.Equal(18, diffs.Count);
+        Assert.DoesNotContain(diffs, d => d.Path == "$[0].id");
+        Assert.Contains(new JsonDiff("$[0].w", DiffKind.ValueMismatch, "1", "2"), diffs);
+        Assert.Contains(new JsonDiff("$[15].id", DiffKind.ValueMismatch, "\"k15\"", "\"a00\""), diffs);
+        Assert.Contains(new JsonDiff("$[15].v", DiffKind.ValueMismatch, "1", "9"), diffs);
+        Assert.Contains(new JsonDiff("$[15].w", DiffKind.ValueMismatch, "1", "9"), diffs);
+    }
+
+    [Fact]
+    public void Leftover_pairing_falls_back_to_canonical_order_above_the_256_pair_cap()
+    {
+        // 17 x 17 = 289 leftover pairs exceeds the 256 cap, so speculation is skipped up front
+        // and leftovers pair directly in canonical order: k00 pairs with a00 (3 diffs) and each
+        // remaining k_i pairs with k_(i-1) (2 diffs each).
+        const int n = 17;
+        var (primary, shadow) = ShiftedLeftovers(n);
+        var rules = DiffRules.Create(orderInsensitiveArrayPaths: ["$"]);
+
+        var diffs = JsonDiffEngine.CompareJson(primary, shadow, rules).Diffs;
+
+        Assert.Equal(35, diffs.Count);
+        Assert.Contains(new JsonDiff("$[0].id", DiffKind.ValueMismatch, "\"k00\"", "\"a00\""), diffs);
+        Assert.Contains(new JsonDiff("$[0].v", DiffKind.ValueMismatch, "1", "9"), diffs);
+        Assert.Contains(new JsonDiff("$[0].w", DiffKind.ValueMismatch, "1", "9"), diffs);
+        Assert.Contains(new JsonDiff("$[1].id", DiffKind.ValueMismatch, "\"k01\"", "\"k00\""), diffs);
+        Assert.Contains(new JsonDiff("$[1].w", DiffKind.ValueMismatch, "1", "2"), diffs);
+    }
+
+    private static (string Primary, string Shadow) ShiftedLeftovers(int count)
+    {
+        var primary = "[" + string.Join(',', Enumerable.Range(0, count).Select(i => $$"""{"id":"k{{i:D2}}","v":1,"w":1}""")) + "]";
+        var shadowItems = new List<string>(count) { """{"id":"a00","v":9,"w":9}""" };
+        for (var i = 0; i < count - 1; i++)
+        {
+            shadowItems.Add($$"""{"id":"k{{i:D2}}","v":1,"w":2}""");
+        }
+
+        return (primary, "[" + string.Join(',', shadowItems) + "]");
     }
 
     [Fact]

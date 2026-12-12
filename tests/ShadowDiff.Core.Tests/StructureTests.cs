@@ -89,17 +89,17 @@ public class StructureTests
     }
 
     [Theory]
-    [InlineData("1", "2", DiffKind.ValueMismatch)]
-    [InlineData("\"a\"", "\"b\"", DiffKind.ValueMismatch)]
-    [InlineData("true", "false", DiffKind.ValueMismatch)]
-    [InlineData("1", "\"1\"", DiffKind.TypeMismatch)]
-    [InlineData("null", "1", DiffKind.NullMismatch)]
-    [InlineData("[1]", "[1,2]", DiffKind.ArrayLengthMismatch)]
-    public void Root_level_values_are_reported_at_dollar(string primary, string shadow, DiffKind kind)
+    [InlineData("1", "2", DiffKind.ValueMismatch, "1", "2")]
+    [InlineData("\"a\"", "\"b\"", DiffKind.ValueMismatch, "\"a\"", "\"b\"")]
+    [InlineData("true", "false", DiffKind.ValueMismatch, "true", "false")]
+    [InlineData("1", "\"1\"", DiffKind.TypeMismatch, "1", "\"1\"")]
+    [InlineData("null", "1", DiffKind.NullMismatch, "null", "1")]
+    [InlineData("[1]", "[1,2]", DiffKind.ArrayLengthMismatch, "1", "2")]
+    public void Root_level_values_are_reported_at_dollar(
+        string primary, string shadow, DiffKind kind, string expectedPrimary, string expectedShadow)
     {
         var diff = Single(primary, shadow);
-        Assert.Equal("$", diff.Path);
-        Assert.Equal(kind, diff.Kind);
+        Assert.Equal(new JsonDiff("$", kind, expectedPrimary, expectedShadow), diff);
     }
 
     [Theory]
