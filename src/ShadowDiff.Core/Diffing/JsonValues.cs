@@ -224,7 +224,6 @@ internal readonly struct JsonNumber : IEquatable<JsonNumber>
 
     public bool IsWithin(JsonNumber other, decimal tolerance)
     {
-        if (tolerance < 0) return false;
         if (Equals(other)) return true;
         var tol = FromDecimal(tolerance);
         if (tol._sign == 0) return false;
@@ -508,13 +507,9 @@ internal static class JsonValues
     /// (never <see cref="JsonNode.ToJsonString()"/>, which rejects lone surrogates the
     /// reader accepts). Used as a deterministic tiebreak between canonically identical
     /// elements: numbers keep their source spelling (1 vs 1.0), strings are re-encoded
-    /// from their decoded value, containers keep their stored member order.
-    /// </summary>
-    internal static string RawForm(JsonNode? node) => RawForm(node, tryStep: null, out _);
-
-    /// <summary>
-    /// Like <see cref="RawForm(JsonNode?)"/>, but invokes <paramref name="tryStep"/> for each
-    /// visited node and sets <paramref name="budgetExceeded"/> when it returns <see langword="false"/>.
+    /// from their decoded value, containers keep their stored member order. Invokes
+    /// <paramref name="tryStep"/> for each visited node and sets <paramref name="budgetExceeded"/>
+    /// when it returns <see langword="false"/>.
     /// </summary>
     internal static string RawForm(JsonNode? node, Func<bool>? tryStep, out bool budgetExceeded)
     {

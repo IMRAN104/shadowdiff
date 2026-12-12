@@ -210,4 +210,18 @@ public class CompareJsonTests
         Assert.Throws<ArgumentNullException>(() => JsonDiffEngine.CompareJson(null!, "{}"));
         Assert.Throws<ArgumentNullException>(() => JsonDiffEngine.CompareJson("{}", null!));
     }
+
+    [Fact]
+    public void Returned_diffs_cannot_be_mutated_via_downcast()
+    {
+        var fromNode = JsonDiffEngine.Compare(JsonNode.Parse("""{"a":1}"""), JsonNode.Parse("""{"a":2}"""));
+        var fromText = JsonDiffEngine.CompareJson("""{"a":1}""", """{"a":2}""").Diffs;
+        var fromError = JsonDiffEngine.CompareJson("{", "{}").Diffs;
+
+        Assert.IsNotType<List<JsonDiff>>(fromNode);
+        Assert.IsNotType<List<JsonDiff>>(fromText);
+        Assert.IsNotType<JsonDiff[]>(fromError);
+        Assert.Throws<NotSupportedException>(() => ((IList<JsonDiff>)fromNode).Clear());
+        Assert.Throws<NotSupportedException>(() => ((IList<JsonDiff>)fromText).Clear());
+    }
 }

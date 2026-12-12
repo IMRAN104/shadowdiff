@@ -194,7 +194,7 @@ public static class JsonDiffEngine
         private long _steps;
         private bool _formattingShadow;
 
-        public IReadOnlyList<JsonDiff> Diffs => _diffs;
+        public IReadOnlyList<JsonDiff> Diffs => _diffs.AsReadOnly();
 
         public ComparisonTruncationReason Truncation { get; private set; }
 

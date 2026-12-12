@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using ShadowDiff.Core.Paths;
 
 namespace ShadowDiff.Core.Diffing;
@@ -9,6 +10,9 @@ public sealed class DiffRules
 {
     /// <summary>Default maximum nesting depth, matching <see cref="System.Text.Json.JsonDocumentOptions.MaxDepth"/>.</summary>
     public const int DefaultMaxDepth = 64;
+
+    /// <summary>Upper bound on <see cref="MaxDepth"/> to guard against stack exhaustion during tree materialization.</summary>
+    public const int MaxAllowedDepth = 1024;
 
     /// <summary>Default maximum length of the example values carried by a <see cref="JsonDiff"/>.</summary>
     public const int DefaultMaxValueLength = 256;
@@ -28,9 +32,9 @@ public sealed class DiffRules
     /// <summary>Default for <see cref="MaxTraversalSteps"/>.</summary>
     public const int DefaultMaxTraversalSteps = 2_000_000;
 
-    private readonly IReadOnlyList<PathPattern> _ignoredPaths = Array.Empty<PathPattern>();
-    private readonly IReadOnlyList<PathPattern> _orderInsensitiveArrayPaths = Array.Empty<PathPattern>();
-    private readonly IReadOnlyList<PathPattern> _redactedPaths = Array.Empty<PathPattern>();
+    private readonly IReadOnlyList<PathPattern> _ignoredPaths = ReadOnlyCollection<PathPattern>.Empty;
+    private readonly IReadOnlyList<PathPattern> _orderInsensitiveArrayPaths = ReadOnlyCollection<PathPattern>.Empty;
+    private readonly IReadOnlyList<PathPattern> _redactedPaths = ReadOnlyCollection<PathPattern>.Empty;
     private readonly decimal _numericTolerance;
     private readonly int _maxDepth = DefaultMaxDepth;
     private readonly int _maxValueLength = DefaultMaxValueLength;
@@ -96,6 +100,7 @@ public sealed class DiffRules
         init
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(MaxDepth));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, MaxAllowedDepth, nameof(MaxDepth));
             _maxDepth = value;
         }
     }
@@ -185,17 +190,26 @@ public sealed class DiffRules
             RedactedPaths = PathPattern.ParseAll(redactedPaths ?? []),
         };
 
-        foreach (var pattern in rules._ignoredPaths.Concat(rules._orderInsensitiveArrayPaths).Concat(rules._redactedPaths))
+        rules.Validate();
+        return rules;
+    }
+
+    /// <summary>
+    /// Validates cross-property invariants (such as rejecting concrete array indices beneath an
+    /// order-insensitive array). Called automatically by <see cref="Create"/> and proxy options validation.
+    /// </summary>
+    /// <exception cref="ArgumentException">A rule names a concrete index beneath an order-insensitive array.</exception>
+    public void Validate()
+    {
+        foreach (var pattern in _ignoredPaths.Concat(_orderInsensitiveArrayPaths).Concat(_redactedPaths))
         {
-            if (rules._orderInsensitiveArrayPaths.Any(pattern.HasIndexSegmentBeneath))
+            if (_orderInsensitiveArrayPaths.Any(pattern.HasIndexSegmentBeneath))
             {
                 throw new ArgumentException(
                     $"Rule pattern '{pattern.Pattern}' names a concrete array index beneath an order-insensitive array; "
                     + "elements there are paired by match, not position. Use [*] instead.");
             }
         }
-
-        return rules;
     }
 
     internal bool IsIgnored(IReadOnlyList<PathSegment> path)
@@ -241,7 +255,7 @@ public sealed class DiffRules
         return false;
     }
 
-    private static PathPattern[] Snapshot(IReadOnlyList<PathPattern>? patterns, string name)
+    private static ReadOnlyCollection<PathPattern> Snapshot(IReadOnlyList<PathPattern>? patterns, string name)
     {
         ArgumentNullException.ThrowIfNull(patterns, name);
         var copy = patterns.ToArray();
@@ -250,6 +264,6 @@ public sealed class DiffRules
             throw new ArgumentException("Patterns must not contain null.", name);
         }
 
-        return copy;
+        return Array.AsReadOnly(copy);
     }
 }

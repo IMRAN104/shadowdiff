@@ -134,4 +134,48 @@ public class DiffRulesTests
 
         Assert.Single(rules.IgnoredPaths);
     }
+
+    [Fact]
+    public void Pattern_lists_cannot_be_mutated_via_downcast()
+    {
+        var rules = DiffRules.Create(
+            ignoredPaths: ["$.a"],
+            orderInsensitiveArrayPaths: ["$.b"],
+            redactedPaths: ["$.c"]);
+
+        Assert.IsNotType<PathPattern[]>(rules.IgnoredPaths);
+        Assert.IsNotType<PathPattern[]>(rules.OrderInsensitiveArrayPaths);
+        Assert.IsNotType<PathPattern[]>(rules.RedactedPaths);
+        Assert.Throws<NotSupportedException>(() => ((IList<PathPattern>)rules.IgnoredPaths)[0] = PathPattern.Parse("$.x"));
+        Assert.Throws<NotSupportedException>(() => ((IList<PathPattern>)rules.OrderInsensitiveArrayPaths)[0] = PathPattern.Parse("$.x"));
+        Assert.Throws<NotSupportedException>(() => ((IList<PathPattern>)rules.RedactedPaths)[0] = PathPattern.Parse("$.x"));
+        Assert.IsNotType<PathPattern[]>(DiffRules.Default.IgnoredPaths);
+    }
+
+    [Fact]
+    public void Validate_rejects_object_initializer_index_beneath_order_insensitive_array()
+    {
+        var invalid = new DiffRules
+        {
+            IgnoredPaths = PathPattern.ParseAll(["$.items[0].etag"]),
+            OrderInsensitiveArrayPaths = PathPattern.ParseAll(["$.items"]),
+        };
+
+        Assert.Throws<ArgumentException>(() => invalid.Validate());
+
+        var valid = new DiffRules
+        {
+            IgnoredPaths = PathPattern.ParseAll(["$.items[*].etag"]),
+            OrderInsensitiveArrayPaths = PathPattern.ParseAll(["$.items"]),
+        };
+        valid.Validate();
+    }
+
+    [Fact]
+    public void Max_depth_above_limit_is_rejected()
+    {
+        var max = new DiffRules { MaxDepth = DiffRules.MaxAllowedDepth };
+        Assert.Equal(DiffRules.MaxAllowedDepth, max.MaxDepth);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DiffRules { MaxDepth = DiffRules.MaxAllowedDepth + 1 });
+    }
 }

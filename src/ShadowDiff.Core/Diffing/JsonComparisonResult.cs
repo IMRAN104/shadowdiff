@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+
 namespace ShadowDiff.Core.Diffing;
 
 /// <summary>
@@ -6,11 +8,16 @@ namespace ShadowDiff.Core.Diffing;
 /// </summary>
 public sealed class JsonComparisonResult
 {
-    private JsonComparisonResult(IReadOnlyList<JsonDiff> diffs, string? primaryParseError, string? shadowParseError)
+    private JsonComparisonResult(
+        IReadOnlyList<JsonDiff> diffs,
+        string? primaryParseError,
+        string? shadowParseError,
+        ComparisonTruncationReason truncationReason = ComparisonTruncationReason.None)
     {
         Diffs = diffs;
         PrimaryParseError = primaryParseError;
         ShadowParseError = shadowParseError;
+        TruncationReason = truncationReason;
     }
 
     /// <summary>
@@ -40,11 +47,11 @@ public sealed class JsonComparisonResult
     public bool IsTruncated => TruncationReason != ComparisonTruncationReason.None;
 
     /// <summary>The budget that stopped the comparison, or <see cref="ComparisonTruncationReason.None"/>.</summary>
-    public ComparisonTruncationReason TruncationReason { get; private init; }
+    public ComparisonTruncationReason TruncationReason { get; }
 
     internal static JsonComparisonResult FromDiffs(IReadOnlyList<JsonDiff> diffs, ComparisonTruncationReason truncation) =>
-        new(diffs, null, null) { TruncationReason = truncation };
+        new(diffs, null, null, truncation);
 
     internal static JsonComparisonResult FromParseErrors(string? primaryError, string? shadowError) =>
-        new(Array.Empty<JsonDiff>(), primaryError, shadowError);
+        new(ReadOnlyCollection<JsonDiff>.Empty, primaryError, shadowError);
 }
