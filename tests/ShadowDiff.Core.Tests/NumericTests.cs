@@ -49,7 +49,7 @@ public class NumericTests
         Assert.Single(Diff("""["10.00"]""", """["10.001"]""", Tolerance(1m)));
 
     [Fact]
-    public void Numbers_beyond_decimal_range_fall_back_to_double()
+    public void Numbers_beyond_decimal_range_compare_exactly()
     {
         Assert.Empty(Diff("[1e300]", "[1.0e300]"));
         Assert.Single(Diff("[1e300]", "[2e300]"));

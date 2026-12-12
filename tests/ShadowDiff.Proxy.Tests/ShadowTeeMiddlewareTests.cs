@@ -134,7 +134,7 @@ public class ShadowTeeMiddlewareTests
     }
 
     [Fact]
-    public async Task Small_request_body_is_captured_and_rewound_for_upstream()
+    public async Task Small_request_body_is_captured_while_streaming_to_upstream()
     {
         var queue = new ShadowQueue(10, _metrics);
         var context = NewContext("GET", "/search", requestBody: "q=1");
