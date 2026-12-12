@@ -33,8 +33,6 @@ public sealed record ShadowJob(
     /// or <see langword="null"/> when no raw target was captured.
     /// </summary>
     public string? EscapedPath { get; init; }
-
-    public string PathAndQuery => Path + QueryString;
 }
 
 /// <summary>Whether the tee captured the primary response body for a JSON comparison.</summary>
