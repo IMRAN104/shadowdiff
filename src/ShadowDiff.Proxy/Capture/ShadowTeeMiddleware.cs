@@ -221,59 +221,72 @@ public sealed partial class ShadowTeeMiddleware
             return false;
         }
 
+        int rawIndex;
         if (baseValue.Length == 1)
         {
-            strippedRawPath = rawPath;
-            return true;
+            rawIndex = 1;
         }
-
-        var requireTrailingSlash = baseValue[^1] == '/';
-        var baseEnd = requireTrailingSlash ? baseValue.Length - 1 : baseValue.Length;
-        var baseIndex = 1;
-        var rawIndex = 1;
-
-        while (true)
+        else
         {
-            var nextBaseSlash = baseValue.IndexOf('/', baseIndex, baseEnd - baseIndex);
-            var baseSegmentEnd = nextBaseSlash >= 0 ? nextBaseSlash : baseEnd;
-            var baseSegment = baseValue[baseIndex..baseSegmentEnd];
+            var requireTrailingSlash = baseValue[^1] == '/';
+            var baseEnd = requireTrailingSlash ? baseValue.Length - 1 : baseValue.Length;
+            var baseIndex = 1;
+            rawIndex = 1;
 
-            var nextRawSlash = rawPath.IndexOf('/', rawIndex);
-            var rawSegmentEnd = nextRawSlash >= 0 ? nextRawSlash : rawPath.Length;
-            var rawSegment = rawPath[rawIndex..rawSegmentEnd];
-
-            if (!MatchesUnescapedPreservingSlashes(rawSegment, baseSegment, StringComparison.OrdinalIgnoreCase))
+            while (true)
             {
-                strippedRawPath = string.Empty;
-                return false;
+                var nextBaseSlash = baseValue.IndexOf('/', baseIndex, baseEnd - baseIndex);
+                var baseSegmentEnd = nextBaseSlash >= 0 ? nextBaseSlash : baseEnd;
+                var baseSegment = baseValue[baseIndex..baseSegmentEnd];
+
+                var nextRawSlash = rawPath.IndexOf('/', rawIndex);
+                var rawSegmentEnd = nextRawSlash >= 0 ? nextRawSlash : rawPath.Length;
+                var rawSegment = rawPath[rawIndex..rawSegmentEnd];
+
+                if (!MatchesUnescapedPreservingSlashes(rawSegment, baseSegment, StringComparison.OrdinalIgnoreCase))
+                {
+                    strippedRawPath = string.Empty;
+                    return false;
+                }
+
+                rawIndex = rawSegmentEnd;
+                if (nextBaseSlash < 0)
+                {
+                    break;
+                }
+
+                if (nextRawSlash < 0)
+                {
+                    strippedRawPath = string.Empty;
+                    return false;
+                }
+
+                baseIndex = nextBaseSlash + 1;
+                rawIndex = nextRawSlash + 1;
             }
 
-            rawIndex = rawSegmentEnd;
-            if (nextBaseSlash < 0)
+            if (requireTrailingSlash)
             {
-                break;
-            }
+                if (rawIndex == rawPath.Length || rawPath[rawIndex] != '/')
+                {
+                    strippedRawPath = string.Empty;
+                    return false;
+                }
 
-            if (nextRawSlash < 0)
-            {
-                strippedRawPath = string.Empty;
-                return false;
+                rawIndex++;
             }
-
-            baseIndex = nextBaseSlash + 1;
-            rawIndex = nextRawSlash + 1;
         }
 
         if (rawIndex == rawPath.Length)
         {
-            if (requireTrailingSlash)
-            {
-                strippedRawPath = string.Empty;
-                return false;
-            }
-
             strippedRawPath = "/";
             return true;
+        }
+
+        if (rawPath[rawIndex] != '/')
+        {
+            strippedRawPath = string.Empty;
+            return false;
         }
 
         strippedRawPath = rawPath[rawIndex..];
