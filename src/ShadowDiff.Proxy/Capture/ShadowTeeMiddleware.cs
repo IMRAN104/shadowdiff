@@ -198,19 +198,94 @@ public sealed partial class ShadowTeeMiddleware
         }
 
         var pathBase = context.Request.PathBase;
-        if (pathBase.HasValue)
+        if (pathBase.HasValue && !TryStripPathBase(rawPath, pathBase, out rawPath))
         {
-            var escapedBase = pathBase.ToUriComponent();
-            if (!rawPath.StartsWith(escapedBase, StringComparison.OrdinalIgnoreCase)
-                || (rawPath.Length > escapedBase.Length && rawPath[escapedBase.Length] != '/'))
-            {
-                return null;
-            }
-
-            rawPath = rawPath.Length == escapedBase.Length ? "/" : rawPath[escapedBase.Length..];
+            return null;
         }
 
         return MatchesDecodedPath(rawPath, decodedPath) ? rawPath : null;
+    }
+
+    private static bool TryStripPathBase(string rawPath, PathString pathBase, out string strippedRawPath)
+    {
+        var baseValue = pathBase.Value;
+        if (string.IsNullOrEmpty(baseValue))
+        {
+            strippedRawPath = rawPath;
+            return true;
+        }
+
+        if (baseValue[0] != '/' || rawPath.Length == 0 || rawPath[0] != '/')
+        {
+            strippedRawPath = string.Empty;
+            return false;
+        }
+
+        if (baseValue.Length == 1)
+        {
+            strippedRawPath = rawPath;
+            return true;
+        }
+
+        var requireTrailingSlash = baseValue[^1] == '/';
+        var baseEnd = requireTrailingSlash ? baseValue.Length - 1 : baseValue.Length;
+        var baseIndex = 1;
+        var rawIndex = 1;
+
+        while (true)
+        {
+            var nextBaseSlash = baseValue.IndexOf('/', baseIndex, baseEnd - baseIndex);
+            var baseSegmentEnd = nextBaseSlash >= 0 ? nextBaseSlash : baseEnd;
+            var baseSegment = baseValue[baseIndex..baseSegmentEnd];
+
+            var nextRawSlash = rawPath.IndexOf('/', rawIndex);
+            var rawSegmentEnd = nextRawSlash >= 0 ? nextRawSlash : rawPath.Length;
+            var rawSegment = rawPath[rawIndex..rawSegmentEnd];
+
+            if (!SegmentEquals(rawSegment, baseSegment, StringComparison.OrdinalIgnoreCase))
+            {
+                strippedRawPath = string.Empty;
+                return false;
+            }
+
+            rawIndex = rawSegmentEnd;
+            if (nextBaseSlash < 0)
+            {
+                break;
+            }
+
+            if (nextRawSlash < 0)
+            {
+                strippedRawPath = string.Empty;
+                return false;
+            }
+
+            baseIndex = nextBaseSlash + 1;
+            rawIndex = nextRawSlash + 1;
+        }
+
+        if (rawIndex == rawPath.Length)
+        {
+            if (requireTrailingSlash)
+            {
+                strippedRawPath = string.Empty;
+                return false;
+            }
+
+            strippedRawPath = "/";
+            return true;
+        }
+
+        strippedRawPath = rawPath[rawIndex..];
+        return true;
+    }
+
+    private static bool SegmentEquals(string rawSegment, string decodedSegment, StringComparison comparison)
+    {
+        var unescaped = rawSegment.Contains('%', StringComparison.Ordinal)
+            ? UnescapePreservingEncodedSlashes(rawSegment)
+            : rawSegment;
+        return string.Equals(unescaped, decodedSegment, comparison);
     }
 
     private static string? ExtractRawPath(string rawTarget)

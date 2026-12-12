@@ -288,6 +288,7 @@ public class HttpShadowClientTests
 
         Assert.True(queue.Reader.TryRead(out var job));
         Assert.Equal(decodedPath, job!.Path);
+        Assert.NotNull(job.EscapedPath);
 
         Uri? capturedUri = null;
         var handler = new CapturingHandler((req, _) =>
@@ -369,6 +370,61 @@ public class HttpShadowClientTests
 
         Assert.Equal("http://shadow.test/v2/items/a%2523b?expand=1", capturedUris[0]);
         Assert.Equal("http://shadow.test/v2/rewritten/a%2523b", capturedUris[1]);
+    }
+
+    [Theory]
+    [InlineData("/%61pi/items/a%2Fb?expand=1", "/api", "/items/a%2Fb", "?expand=1", "http://shadow.test/v2/items/a%2Fb?expand=1")]
+    [InlineData("/%61pi/v%31/items/a%252Fb", "/api/v1", "/items/a%2Fb", "", "http://shadow.test/v2/items/a%252Fb")]
+    [InlineData("http://proxy.test/%61pi/items/a%2Fb", "/api", "/items/a%2Fb", "", "http://shadow.test/v2/items/a%2Fb")]
+    public async Task Captured_request_matches_encoded_path_base_segments_and_preserves_raw_suffix(
+        string rawTarget, string pathBase, string decodedPath, string query, string expectedUri)
+    {
+        var metrics = new ShadowMetrics();
+        var queue = new ShadowQueue(10, metrics);
+        var context = new DefaultHttpContext();
+        context.Request.Method = "GET";
+        context.Request.PathBase = new PathString(pathBase);
+        context.Request.Path = new PathString(decodedPath);
+        context.Request.QueryString = new QueryString(query.Length == 0 ? null : query);
+        context.Features.Get<IHttpRequestFeature>()!.RawTarget = rawTarget;
+        context.Response.Body = new MemoryStream();
+
+        var middleware = new ShadowTeeMiddleware(
+            async ctx =>
+            {
+                ctx.Response.StatusCode = StatusCodes.Status200OK;
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.Body.WriteAsync("{}"u8.ToArray());
+            },
+            queue,
+            metrics,
+            Microsoft.Extensions.Options.Options.Create(new ShadowDiffOptions
+            {
+                ShadowBaseUrl = "http://shadow.test/v2/",
+            }),
+            NullLogger<ShadowTeeMiddleware>.Instance);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.True(queue.Reader.TryRead(out var job));
+        Assert.Equal(decodedPath, job!.Path);
+        Assert.NotNull(job.EscapedPath);
+
+        Uri? capturedUri = null;
+        var handler = new CapturingHandler((req, _) =>
+        {
+            capturedUri = req.RequestUri;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+            });
+        });
+        var client = CreateClient(handler, TimeSpan.FromSeconds(30), baseUrl: "http://shadow.test/v2/");
+
+        await client.SendAsync(job, CancellationToken.None);
+
+        Assert.NotNull(capturedUri);
+        Assert.Equal(expectedUri, capturedUri!.AbsoluteUri);
     }
 
     [Fact]
