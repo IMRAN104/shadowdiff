@@ -1,4 +1,5 @@
 using ShadowDiff.Core.Diffing;
+using ShadowDiff.Core.Paths;
 
 namespace ShadowDiff.Proxy.Options;
 
@@ -78,4 +79,21 @@ public sealed class ShadowDiffOptions
         new HashSet<string>(
             ShadowedMethods is null or { Count: 0 } ? IdempotentMethods : ShadowedMethods,
             StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Builds and validates the immutable <see cref="DiffRules"/> described by these options.</summary>
+    public DiffRules ToDiffRules()
+    {
+        var rules = new DiffRules
+        {
+            IgnoredPaths = PathPattern.ParseAll(IgnoredPaths ?? []),
+            OrderInsensitiveArrayPaths = PathPattern.ParseAll(OrderInsensitiveArrayPaths ?? []),
+            RedactedPaths = PathPattern.ParseAll(RedactedPaths ?? []),
+            NumericTolerance = NumericTolerance,
+            MaxDiffs = MaxDiffsPerComparison,
+            MaxOutputBytes = MaxComparisonOutputBytes,
+            MaxTraversalSteps = MaxComparisonSteps,
+        };
+        rules.Validate();
+        return rules;
+    }
 }

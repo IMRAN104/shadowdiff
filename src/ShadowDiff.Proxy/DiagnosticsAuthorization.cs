@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Net.Http.Headers;
 
 namespace ShadowDiff.Proxy;
 
@@ -11,14 +12,16 @@ namespace ShadowDiff.Proxy;
 /// </summary>
 internal static class DiagnosticsAuthorization
 {
+    private const string BasicPrefix = "Basic ";
+
     public static bool IsAuthorized(HttpRequest request, string? configuredKey)
     {
-        if (string.IsNullOrEmpty(configuredKey))
+        if (string.IsNullOrWhiteSpace(configuredKey))
         {
             return false;
         }
 
-        if (!request.Headers.TryGetValue("Authorization", out var values) || values.Count != 1)
+        if (!request.Headers.TryGetValue(HeaderNames.Authorization, out var values) || values.Count != 1)
         {
             return false;
         }
@@ -28,12 +31,12 @@ internal static class DiagnosticsAuthorization
 
     public static bool ContainsCredential(HttpRequest request, string? configuredKey)
     {
-        if (string.IsNullOrEmpty(configuredKey))
+        if (string.IsNullOrWhiteSpace(configuredKey))
         {
             return false;
         }
 
-        if (!request.Headers.TryGetValue("Authorization", out var values))
+        if (!request.Headers.TryGetValue(HeaderNames.Authorization, out var values))
         {
             return false;
         }
@@ -67,7 +70,7 @@ internal static class DiagnosticsAuthorization
 
     private static bool MatchesCredential(string? header, string configuredKey)
     {
-        if (string.IsNullOrEmpty(header) || !header.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrEmpty(header) || !header.StartsWith(BasicPrefix, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -75,7 +78,7 @@ internal static class DiagnosticsAuthorization
         string decoded;
         try
         {
-            decoded = Encoding.UTF8.GetString(Convert.FromBase64String(header["Basic ".Length..].Trim()));
+            decoded = Encoding.UTF8.GetString(Convert.FromBase64String(header[BasicPrefix.Length..].Trim()));
         }
         catch (FormatException)
         {
@@ -89,8 +92,24 @@ internal static class DiagnosticsAuthorization
         }
 
         var password = decoded[(separator + 1)..];
-        return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(password),
-            Encoding.UTF8.GetBytes(configuredKey));
+        Span<byte> presentedHash = stackalloc byte[SHA256.HashSizeInBytes];
+        Span<byte> configuredHash = stackalloc byte[SHA256.HashSizeInBytes];
+        HashUtf8(password, presentedHash);
+        HashUtf8(configuredKey, configuredHash);
+        return CryptographicOperations.FixedTimeEquals(presentedHash, configuredHash);
+    }
+
+    private static void HashUtf8(string value, Span<byte> destination)
+    {
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+        if (maxBytes <= 256)
+        {
+            Span<byte> buffer = stackalloc byte[maxBytes];
+            var written = Encoding.UTF8.GetBytes(value, buffer);
+            SHA256.HashData(buffer[..written], destination);
+            return;
+        }
+
+        SHA256.HashData(Encoding.UTF8.GetBytes(value), destination);
     }
 }

@@ -70,4 +70,15 @@ public class ShadowHeadersTests
 
         Assert.Equal(["Accept"], CapturedNames(captured));
     }
+
+    [Fact]
+    public void Forwarded_and_captured_headers_cannot_be_mutated_via_downcast()
+    {
+        var captured = ShadowHeaders.Capture(Headers(("Accept", "application/json")));
+
+        Assert.IsNotType<string[]>(ShadowHeaders.Forwarded);
+        Assert.IsNotType<List<KeyValuePair<string, string>>>(captured);
+        Assert.Throws<NotSupportedException>(() => ((IList<string>)ShadowHeaders.Forwarded)[0] = "Authorization");
+        Assert.Throws<NotSupportedException>(() => ((IList<KeyValuePair<string, string>>)captured).Clear());
+    }
 }

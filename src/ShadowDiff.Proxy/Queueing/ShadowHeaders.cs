@@ -1,3 +1,5 @@
+using Microsoft.Net.Http.Headers;
+
 namespace ShadowDiff.Proxy.Queueing;
 
 /// <summary>
@@ -9,7 +11,13 @@ namespace ShadowDiff.Proxy.Queueing;
 /// </summary>
 public static class ShadowHeaders
 {
-    public static readonly IReadOnlyList<string> Forwarded = ["Accept", "Accept-Language", "Content-Type", "User-Agent"];
+    public static readonly IReadOnlyList<string> Forwarded =
+    [
+        HeaderNames.Accept,
+        HeaderNames.AcceptLanguage,
+        HeaderNames.ContentType,
+        HeaderNames.UserAgent,
+    ];
 
     public static IReadOnlyList<KeyValuePair<string, string>> Capture(IHeaderDictionary headers)
     {
@@ -33,13 +41,13 @@ public static class ShadowHeaders
             }
         }
 
-        return captured;
+        return captured.AsReadOnly();
     }
 
     private static HashSet<string> ConnectionTokens(IHeaderDictionary headers)
     {
         var tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (headers.TryGetValue("Connection", out var values))
+        if (headers.TryGetValue(HeaderNames.Connection, out var values))
         {
             foreach (var value in values)
             {

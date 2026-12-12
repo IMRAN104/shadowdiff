@@ -216,5 +216,32 @@ public class ShadowDiffOptionsValidatorTests
     [Fact]
     public void Examples_are_off_by_default() => Assert.False(Valid().RetainExamples);
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("secret-key", true)]
+    [InlineData("   ", false)]
+    [InlineData("\t\r\n", false)]
+    public void Whitespace_only_diagnostics_key_is_rejected_while_null_and_empty_remain_valid(string? key, bool expectedValid)
+    {
+        var options = Valid();
+        options.DiagnosticsKey = key;
+
+        var result = _validator.Validate(null, options);
+
+        Assert.Equal(expectedValid, result.Succeeded);
+        if (!expectedValid)
+        {
+            Assert.Contains("DiagnosticsKey", result.FailureMessage, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Idempotent_methods_cannot_be_mutated_via_downcast()
+    {
+        Assert.IsNotType<string[]>(ShadowDiffOptions.IdempotentMethods);
+        Assert.Throws<NotSupportedException>(() => ((IList<string>)ShadowDiffOptions.IdempotentMethods)[0] = "POST");
+    }
+
     private static ShadowDiffOptions Valid() => new() { ShadowBaseUrl = "http://localhost:8082/" };
 }

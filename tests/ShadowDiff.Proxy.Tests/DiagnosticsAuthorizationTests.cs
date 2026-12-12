@@ -34,6 +34,19 @@ public class DiagnosticsAuthorizationTests
         Assert.True(DiagnosticsAuthorization.IsAuthorized(context.Request, colonKey));
     }
 
+    [Fact]
+    public void Long_key_over_stack_buffer_is_evaluated_correctly()
+    {
+        var longKey = new string('k', 300);
+        var matching = new DefaultHttpContext();
+        matching.Request.Headers.Authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"ops:{longKey}"));
+        var mismatching = new DefaultHttpContext();
+        mismatching.Request.Headers.Authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"ops:{longKey}x"));
+
+        Assert.True(DiagnosticsAuthorization.IsAuthorized(matching.Request, longKey));
+        Assert.False(DiagnosticsAuthorization.IsAuthorized(mismatching.Request, longKey));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -53,12 +66,14 @@ public class DiagnosticsAuthorizationTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    public void Fails_closed_when_configured_key_is_missing(string? configuredKey)
+    [InlineData(null, "")]
+    [InlineData("", "")]
+    [InlineData("   ", "   ")]
+    [InlineData("\t", "\t")]
+    public void Fails_closed_when_configured_key_is_missing_or_whitespace(string? configuredKey, string presentedPassword)
     {
         var context = new DefaultHttpContext();
-        context.Request.Headers.Authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("ops:"));
+        context.Request.Headers.Authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"ops:{presentedPassword}"));
 
         Assert.False(DiagnosticsAuthorization.IsAuthorized(context.Request, configuredKey));
         Assert.False(DiagnosticsAuthorization.ContainsCredential(context.Request, configuredKey));

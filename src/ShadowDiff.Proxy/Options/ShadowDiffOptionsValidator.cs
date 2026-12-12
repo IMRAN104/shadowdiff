@@ -61,9 +61,14 @@ public sealed class ShadowDiffOptionsValidator : IValidateOptions<ShadowDiffOpti
             }
         }
 
+        if (!string.IsNullOrEmpty(options.DiagnosticsKey) && string.IsNullOrWhiteSpace(options.DiagnosticsKey))
+        {
+            errors.Add("ShadowDiff:DiagnosticsKey must not be whitespace-only; leave it unset or empty to disable diagnostics access.");
+        }
+
         try
         {
-            _ = BuildRules(options);
+            _ = options.ToDiffRules();
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException)
         {
@@ -77,17 +82,6 @@ public sealed class ShadowDiffOptionsValidator : IValidateOptions<ShadowDiffOpti
     public static DiffRules BuildRules(ShadowDiffOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var patterns = DiffRules.Create(
-            options.IgnoredPaths, options.OrderInsensitiveArrayPaths, options.NumericTolerance, options.RedactedPaths);
-        return new DiffRules
-        {
-            IgnoredPaths = patterns.IgnoredPaths,
-            OrderInsensitiveArrayPaths = patterns.OrderInsensitiveArrayPaths,
-            NumericTolerance = patterns.NumericTolerance,
-            RedactedPaths = patterns.RedactedPaths,
-            MaxDiffs = options.MaxDiffsPerComparison,
-            MaxOutputBytes = options.MaxComparisonOutputBytes,
-            MaxTraversalSteps = options.MaxComparisonSteps,
-        };
+        return options.ToDiffRules();
     }
 }

@@ -30,7 +30,7 @@ public static class ShadowDiffServiceCollectionExtensions
             InMemoryDiffStore.DefaultMaxEndpoints,
             InMemoryDiffStore.DefaultMaxDiffKeysPerEndpoint,
             sp.GetRequiredService<IOptions<ShadowDiffOptions>>().Value.RetainExamples));
-        services.AddSingleton(sp => ShadowDiffOptionsValidator.BuildRules(sp.GetRequiredService<IOptions<ShadowDiffOptions>>().Value));
+        services.AddSingleton(sp => sp.GetRequiredService<IOptions<ShadowDiffOptions>>().Value.ToDiffRules());
 
         services.AddHttpClient(HttpShadowClient.ClientName, http =>
             {
