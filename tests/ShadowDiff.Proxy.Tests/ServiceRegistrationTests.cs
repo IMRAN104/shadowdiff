@@ -59,4 +59,23 @@ public class ServiceRegistrationTests
 
         Assert.Equal(Timeout.InfiniteTimeSpan, client.Timeout);
     }
+
+    [Fact]
+    public void Shadow_client_resolves_from_di_with_overloaded_constructors()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ShadowDiff:ShadowBaseUrl"] = "http://localhost:8082/",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddShadowDiff(configuration);
+        using var provider = services.BuildServiceProvider();
+
+        var shadowClient = provider.GetRequiredService<IShadowClient>();
+
+        Assert.IsType<HttpShadowClient>(shadowClient);
+    }
 }

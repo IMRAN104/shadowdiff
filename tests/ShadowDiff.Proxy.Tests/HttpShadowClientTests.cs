@@ -98,6 +98,34 @@ public class HttpShadowClientTests
     }
 
     [Fact]
+    public async Task Three_argument_constructor_overload_is_preserved_for_binary_compatibility()
+    {
+        var ctor = typeof(HttpShadowClient).GetConstructor([
+            typeof(IHttpClientFactory),
+            typeof(IOptions<ShadowDiffOptions>),
+            typeof(ILogger<HttpShadowClient>),
+        ]);
+        Assert.NotNull(ctor);
+
+        var client = new HttpShadowClient(
+            new StubFactory(new StubHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true}""", Encoding.UTF8, "application/json"),
+            }))),
+            Microsoft.Extensions.Options.Options.Create(new ShadowDiffOptions
+            {
+                ShadowBaseUrl = "http://shadow.test",
+                ShadowTimeout = TimeSpan.FromSeconds(30),
+            }),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<HttpShadowClient>.Instance);
+
+        var response = await client.SendAsync(TestJobs.Get(), CancellationToken.None);
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal("""{"ok":true}""", Encoding.UTF8.GetString(response.Body.Span));
+    }
+
+    [Fact]
     public async Task Advertised_content_length_above_cap_returns_body_too_large_without_reading_stream()
     {
         var client = CreateClient(new StubHandler(_ =>

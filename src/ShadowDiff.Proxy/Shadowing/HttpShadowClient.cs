@@ -32,8 +32,16 @@ public sealed partial class HttpShadowClient : IShadowClient
     public HttpShadowClient(
         IHttpClientFactory factory,
         IOptions<ShadowDiffOptions> options,
+        ILogger<HttpShadowClient> logger)
+        : this(factory, options, logger, TimeProvider.System)
+    {
+    }
+
+    public HttpShadowClient(
+        IHttpClientFactory factory,
+        IOptions<ShadowDiffOptions> options,
         ILogger<HttpShadowClient> logger,
-        TimeProvider? time = null)
+        TimeProvider? time)
     {
         ArgumentNullException.ThrowIfNull(factory);
         ArgumentNullException.ThrowIfNull(options);
