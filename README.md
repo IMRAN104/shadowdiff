@@ -2,6 +2,10 @@
 
 A .NET 10 reverse proxy for migrations. It serves live traffic from your legacy service, mirrors the safe (idempotent) requests to the rewritten service in the background, diffs the two JSON responses semantically, and tells you which fields drift, on which endpoint, how often, with example values. You see the drift before users are moved to the new version.
 
+**Live demo:** [wake page](https://fcho4mcew4r6qzguudpxykah3e0orhjn.lambda-url.ap-southeast-2.on.aws/) then https://shadowdiff.13-239-163-25.sslip.io/shadowdiff (any user name, password `demo-diagnostics-key`)
+
+The demo server sleeps when idle to save cost, so press the wake button first and give it a minute.
+
 Built on [YARP](https://github.com/microsoft/reverse-proxy) and `System.Text.Json`. No code changes in either service.
 
 ## The problem
