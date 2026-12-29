@@ -115,7 +115,23 @@ class Element extends EventTarget {
     return out;
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
-  focus() { this.ownerDocument.activeElement = this; }
+  // Only elements a browser can focus programmatically: links, buttons, form controls, summaries
+  // and anything with a tabindex. Focus events bubble (focusout on the old element, then focusin).
+  focus() {
+    const focusable = ["a", "button", "select", "input", "textarea", "summary"].includes(this.localName) || this.hasAttribute("tabindex");
+    if (!focusable || this.disabled) { return; }
+    const doc = this.ownerDocument, previous = doc.activeElement;
+    if (previous === this) { return; }
+    if (previous && previous !== doc.body) { previous.dispatchEvent({ type: "focusout" }); }
+    doc.activeElement = this;
+    this.dispatchEvent({ type: "focusin" });
+  }
+  blur() {
+    const doc = this.ownerDocument;
+    if (doc.activeElement !== this) { return; }
+    this.dispatchEvent({ type: "focusout" });
+    doc.activeElement = doc.body;
+  }
   click() {
     if (this.disabled) { return; }
     this.dispatchEvent({ type: "click" });
@@ -222,7 +238,10 @@ class Document extends EventTarget {
     this.activeElement = this.body;
     this.hidden = false;
     this.layout = null;
+    this.readyState = "complete";
   }
+  // Document-level events such as selectionchange and DOMContentLoaded.
+  fire(type, extra = {}) { this._fire(Object.assign({ type, target: this }, extra)); }
   getElementById(id) { return this.querySelector('[id="' + id + '"]'); }
   querySelectorAll(selector) {
     const all = this.documentElement.querySelectorAll(selector);
@@ -344,6 +363,18 @@ const endpointKeys = (env) => env.document.querySelectorAll("article[data-endpoi
 const rowKeys = (env, endpoint) => env.document.querySelectorAll("article[data-endpoint-key]")
   .find((a) => a.getAttribute("data-endpoint-key") === endpoint)
   .querySelectorAll("tr[data-row-key]").map((r) => r.getAttribute("data-row-key"));
+
+const label = (env) => $(env, "#refresh-label").textContent;
+const article = (env, key) => env.document.querySelectorAll("article[data-endpoint-key]").find((a) => a.getAttribute("data-endpoint-key") === key);
+const row = (env, endpoint, key) => article(env, endpoint).querySelectorAll("tr[data-row-key]").find((r) => r.getAttribute("data-row-key") === key);
+
+// Simulates a text selection inside the refreshed regions (or none). Pass fire to raise selectionchange.
+function select(env, active, fire = false) {
+  env.window.getSelection = () => (active
+    ? { rangeCount: 1, isCollapsed: false, containsNode: () => true }
+    : { rangeCount: 0, isCollapsed: true, containsNode: () => false });
+  if (fire) { env.document.fire("selectionchange"); }
+}
 
 async function pollOnce(env, status = 200, page = "updated") {
   await env.advance(5000);
@@ -539,13 +570,36 @@ const scenarios = {
     assert.equal($(env, "#refresh-label").textContent, "Auto-refresh every 5s");
   },
 
-  async focus_on_unkeyed_element_falls_back_to_main() {
+  async focused_disclosure_that_disappears_defers_until_focus_moves() {
     const env = await boot();
     const before = snapshot(env);
-    $(env, ".endpoint-counts").focus();
-    await pollOnce(env);
-    assert.notEqual(snapshot(env), before);
-    assert.equal(env.document.activeElement, $(env, "#main"));
+    const summary = $(env, "details.example-long").querySelector("summary");
+    summary.focus();
+    assert.equal(env.document.activeElement, summary, "a summary is focusable");
+    await pollOnce(env, 200, "shortened");
+    assert.equal(snapshot(env), before, "update held while the vanishing disclosure has focus");
+    assert.equal(env.document.activeElement, summary, "keyboard position kept");
+    assert.equal(label(env), "Update on hold while focus is on an item that will change");
+    assert.equal(statusText(env), "", "waiting is shown, not announced");
+    $(env, "#refresh-toggle").focus();
+    await env.advance(0);
+    assert.match(snapshot(env), /00:00:05/, "held snapshot applied once focus moved");
+    assert.equal(env.calls.length, 1, "without another request");
+    assert.equal($(env, "details.example-long"), null, "the disclosure is gone");
+    assert.equal(env.document.activeElement, $(env, "#refresh-toggle"));
+    assert.equal(label(env), "Auto-refresh every 5s");
+  },
+
+  async focused_disclosure_leaving_by_blur_also_releases_update() {
+    const env = await boot();
+    const summary = $(env, "details.example-long").querySelector("summary");
+    summary.focus();
+    await pollOnce(env, 200, "shortened");
+    assert.equal(label(env), "Update on hold while focus is on an item that will change");
+    summary.blur();
+    await env.advance(0);
+    assert.match(snapshot(env), /00:00:05/);
+    assert.equal(label(env), "Auto-refresh every 5s");
   },
 
   async text_selection_defers_update_and_shows_waiting_state() {
@@ -560,6 +614,68 @@ const scenarios = {
     await pollOnce(env);
     assert.notEqual(snapshot(env), before);
     assert.equal($(env, "#refresh-label").textContent, "Auto-refresh every 5s");
+  },
+
+  async clearing_selection_applies_held_update_without_new_request() {
+    const env = await boot();
+    const before = snapshot(env);
+    select(env, true);
+    await pollOnce(env);
+    assert.equal(snapshot(env), before);
+    select(env, false, true);
+    await env.advance(0);
+    assert.match(snapshot(env), /00:00:05/, "applied on selectionchange");
+    assert.equal(env.calls.length, 1);
+    assert.equal(label(env), "Auto-refresh every 5s");
+  },
+
+  async paused_manual_retry_shows_waiting_and_completes_when_selection_clears() {
+    const env = await boot();
+    const before = snapshot(env);
+    await pollOnce(env, 500, "");
+    $(env, "#refresh-toggle").click();
+    select(env, true);
+    $(env, "#refresh-retry").click();
+    env.pendingCalls()[0].respond(200, pages.updated);
+    await env.advance(0);
+    assert.equal(snapshot(env), before, "deferred while text is selected");
+    assert.equal(label(env), "Update on hold while text is selected", "waiting shown even while paused");
+    await env.advance(60000);
+    select(env, false, true);
+    await env.advance(0);
+    assert.match(snapshot(env), /00:00:05/, "deferred manual update completed");
+    assert.equal(label(env), "Updates paused");
+    assert.ok($(env, "#refresh-retry").hidden);
+    assert.equal(statusText(env), "Connection restored. The dashboard is up to date.");
+    assert.equal($(env, "#refresh-toggle").textContent, "Resume updates", "polling stays paused");
+    await env.advance(120000);
+    assert.equal(env.calls.length, 2, "no polling while paused");
+  },
+
+  async paused_polling_drops_automatic_held_update() {
+    const env = await boot();
+    const before = snapshot(env);
+    select(env, true);
+    await pollOnce(env);
+    $(env, "#refresh-toggle").click();
+    assert.equal(label(env), "Updates paused");
+    select(env, false, true);
+    await env.advance(0);
+    assert.equal(snapshot(env), before, "pausing discards the automatic update on hold");
+  },
+
+  async failure_clears_stale_waiting_label() {
+    const env = await boot();
+    select(env, true);
+    await pollOnce(env);
+    assert.equal(label(env), "Update on hold while text is selected");
+    select(env, false);
+    await pollOnce(env, 500, "");
+    assert.equal(statusText(env), EN_ERROR);
+    assert.equal(label(env), "Auto-refresh every 5s", "no waiting label once nothing is held");
+    select(env, false, true);
+    await env.advance(0);
+    assert.doesNotMatch(snapshot(env), /00:00:05/, "the superseded snapshot is not applied later");
   },
 
   async retry_during_automatic_request_starts_fresh_request() {
@@ -591,6 +707,33 @@ const scenarios = {
     assert.ok($(env, "details.pipeline-help").open);
   },
 
+  async disclosure_opened_before_its_toggle_event_stays_open() {
+    const env = await boot();
+    const details = $(env, "details.example-long");
+    details.open = true;
+    await pollOnce(env);
+    assert.notEqual($(env, "details.example-long"), details, "content was replaced");
+    assert.ok($(env, "details.example-long").open, "open state read from the DOM before replacement");
+    details.dispatchEvent({ type: "toggle" });
+    const current = $(env, "details.example-long");
+    current.open = false;
+    await pollOnce(env);
+    assert.ok(!$(env, "details.example-long").open, "a close that has not been reported yet is kept too");
+  },
+
+  async scroll_anchor_keeps_row_midway_through_endpoint() {
+    const env = await boot("initial", { layout: true });
+    const target = row(env, "GET /a", "$.y | TypeMismatch");
+    env.window.scrollY = target.getBoundingClientRect().top - 5;
+    assert.ok(article(env, "GET /a").getBoundingClientRect().bottom <= 0, "endpoint heading scrolled away");
+    assert.ok(row(env, "GET /a", "$.x | ValueMismatch").getBoundingClientRect().bottom <= 0, "preceding row above the viewport");
+    assert.equal(target.getBoundingClientRect().top, 5);
+    await pollOnce(env);
+    const after = row(env, "GET /a", "$.y | TypeMismatch");
+    assert.notEqual(after, target, "content was replaced");
+    assert.equal(after.getBoundingClientRect().top, 5, "the visible row stays where it was");
+  },
+
   async scroll_anchor_compensates_for_inserted_content() {
     const env = await boot("initial", { layout: true });
     const topOf = (key) => env.document.querySelectorAll("article[data-endpoint-key]")
@@ -599,6 +742,14 @@ const scenarios = {
     await pollOnce(env);
     assert.ok(env.window.scrollY > 0, "scroll adjusted for the new banner above");
     assert.equal(topOf("GET /a"), before);
+  },
+
+  async inline_script_in_refreshed_region_is_not_imported() {
+    const env = await boot();
+    await pollOnce(env, 200, "scripted");
+    assert.match(snapshot(env), /00:00:05/);
+    assert.equal(env.document.querySelectorAll("script").length, 2, "script element stripped from the response");
+    assert.equal($(env, '[data-refresh="content"]').querySelector("script"), null);
   },
 
   async hidden_document_skips_polling() {
@@ -642,6 +793,30 @@ const scenarios = {
     assert.ok(!env.document.documentElement.classList.contains("i18n-pending"));
   },
 
+  async bengali_guard_timer_starts_after_parsing() {
+    const env = createEnvironment(pages.initial, { storage: { "ie.lang": "bn" } });
+    env.document.readyState = "loading";
+    env.run(input.bootstrap);
+    await env.advance(10000);
+    assert.ok(env.document.documentElement.classList.contains("i18n-pending"), "slow parse keeps English hidden");
+    env.document.readyState = "interactive";
+    env.document.fire("DOMContentLoaded");
+    await env.advance(2999);
+    assert.ok(env.document.documentElement.classList.contains("i18n-pending"));
+    await env.advance(1);
+    assert.ok(!env.document.documentElement.classList.contains("i18n-pending"), "revealed even without the body script");
+  },
+
+  async bengali_limit_notice_fills_shown_and_total_counts() {
+    const env = await boot("capped", { storage: { "ie.lang": "bn" } });
+    assert.equal($(env, '[data-i18n="limit.endpoints"]').textContent, "120টি এন্ডপয়েন্টের মধ্যে 100টি দেখানো হচ্ছে।");
+    assert.equal($(env, '[data-i18n="limit.title"]').textContent, "স্ন্যাপশটের কেবল একটি অংশ দেখানো হচ্ছে");
+    const select = $(env, "#language");
+    select.value = "en";
+    select.dispatchEvent({ type: "change" });
+    assert.equal($(env, '[data-i18n="limit.endpoints"]').textContent, "Showing 100 of 120 endpoints.");
+  },
+
   async english_default_never_hides_page() {
     const env = createEnvironment(pages.initial);
     env.run(input.bootstrap);
@@ -660,6 +835,20 @@ const scenarios = {
     select.dispatchEvent({ type: "change" });
     assert.equal($(env, "#page-title").textContent, "Response comparisons");
     assert.equal($(env, "title").textContent, "Response comparisons · ShadowDiff");
+  },
+
+  async storage_clear_resets_language_and_theme() {
+    const env = await boot("initial", { storage: { "ie.lang": "bn", "ie.theme": "dark" } });
+    const html = env.document.documentElement;
+    assert.equal(html.getAttribute("lang"), "bn");
+    assert.equal(html.getAttribute("data-theme"), "dark");
+    env.storage.clear();
+    env.window._fire({ type: "storage", key: null, oldValue: null, newValue: null });
+    assert.equal(html.getAttribute("lang"), "en");
+    assert.equal(html.getAttribute("data-theme"), "light", "theme from the (light) OS preference");
+    assert.equal($(env, "#language").value, "en");
+    assert.equal($(env, "#theme-toggle").getAttribute("aria-pressed"), "false");
+    assert.equal($(env, "#page-title").textContent, "Response comparisons");
   },
 
   async theme_toggle_persists_choice() {
