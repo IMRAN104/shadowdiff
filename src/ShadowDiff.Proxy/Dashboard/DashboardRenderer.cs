@@ -368,23 +368,247 @@ public static class DashboardRenderer
             </div>
             <p class="endpoint-counts"><span><strong class="numeric">{FormatNumber(endpoint.Compared)}</strong> <span data-i18n="endpoint.compared">compared</span></span><span><strong class="numeric">{FormatNumber(endpoint.WithDiffs)}</strong> <span data-i18n="endpoint.withDrift">with drift</span></span><span><strong class="numeric">{FormatNumber(endpoint.TotalDiffs)}</strong> <span data-i18n="{diffKey}">{diffLabel}</span></span></p>
 
-            html.Append("<div class=\"table-wrap\">\n<table>\n<tr><th>JSON path</th><th>Kind</th><th>Count</th><th>Primary (latest)</th><th>Shadow (latest)</th><th>First seen</th><th>Last seen</th></tr>\n");
-            var missingLabel = stats.ExamplesRetained ? "(absent)" : "(not retained)";
-            foreach (var d in endpoint.Diffs)
-            {
-                html.Append(CultureInfo.InvariantCulture,
-                    $"<tr><td><code>{Encode(d.Path)}</code></td><td>{d.Kind}</td><td class=\"num\">{d.Count}</td><td><code>{Encode(d.ExamplePrimary ?? missingLabel)}</code></td><td><code>{Encode(d.ExampleShadow ?? missingLabel)}</code></td><td>{Encode(Format(d.FirstSeen))}</td><td>{Encode(Format(d.LastSeen))}</td></tr>\n");
-            }
+            """);
 
-            html.Append("</table>\n</div>\n");
+        if (truncated)
+        {
+            html.Append("<div class=\"incomplete-note\"><strong data-i18n=\"endpoint.stoppedTitle\">Comparison stopped early</strong><span data-i18n=\"endpoint.stoppedBody\">A comparison limit was reached. Additional differences may exist.</span></div>\n");
         }
 
-        html.Append(CultureInfo.InvariantCulture,
-            $"<p>Rejected by store caps: {stats.RejectedRecords}</p>\n</body>\n</html>\n");
-        return html.ToString();
+        var realRows = endpoint.Diffs.Where(d => d.Kind != DiffKind.ComparisonTruncated).ToList();
+        if (drift && realRows.Count == 0)
+        {
+            html.Append("<p class=\"endpoint-note\" data-i18n=\"endpoint.detailsUnavailable\">Differences were detected, but their details are unavailable.</p>\n");
+        }
+
+        if (endpoint.Diffs.Count > 0)
+        {
+            RenderDiffTable(html, endpoint, realRows, examplesRetained);
+        }
+
+        html.Append("</article>\n");
     }
+
+    private static string EndpointTitle(string endpoint)
+    {
+        var space = endpoint.IndexOf(' ', StringComparison.Ordinal);
+        if (space > 0 && space < endpoint.Length - 1 && space <= 16 && IsMethod(endpoint.AsSpan(0, space)))
+        {
+            return $"<span class=\"method\" lang=\"en\" dir=\"ltr\">{Encode(endpoint[..space])}</span> <span class=\"endpoint-path\" lang=\"en\" dir=\"ltr\">{Encode(endpoint[(space + 1)..])}</span>";
+        }
+
+        return $"<span class=\"endpoint-path\" lang=\"en\" dir=\"ltr\">{Encode(endpoint)}</span>";
+    }
+
+    private static bool IsMethod(ReadOnlySpan<char> value)
+    {
+        foreach (var ch in value)
+        {
+            if (ch is < 'A' or > 'Z')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void RenderDiffTable(
+        StringBuilder html, EndpointSnapshot endpoint, List<DiffAggregateSnapshot> realRows, bool examplesRetained)
+    {
+        var caption = examplesRetained
+            ? "<caption data-i18n=\"table.captionOn\">Latest examples · All times UTC</caption>"
+            : "<caption data-i18n=\"table.captionOff\">Recorded differences · All times UTC</caption>";
+
+        html.Append(CultureInfo.InvariantCulture, $"""
+            <div class="table-wrap">
+            <table class="diff-table" role="table">
+            {caption}
+            <colgroup><col class="col-path"><col class="col-kind"><col class="col-count"><col class="col-example"><col class="col-example"><col class="col-time"><col class="col-time"></colgroup>
+            <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader" data-i18n="col.path">JSON path</th><th scope="col" role="columnheader" data-i18n="col.kind">Difference</th><th scope="col" role="columnheader" class="num" data-i18n="col.count">Count</th><th scope="col" role="columnheader" data-i18n="col.legacy">Legacy (primary)</th><th scope="col" role="columnheader" data-i18n="col.rewrite">Rewrite (shadow)</th><th scope="col" role="columnheader" data-i18n="col.first">First seen</th><th scope="col" role="columnheader" data-i18n="col.last">Last seen</th></tr></thead>
+            <tbody role="rowgroup">
+
+            """);
+
+        foreach (var diff in realRows)
+        {
+            RenderDiffRow(html, endpoint.Endpoint, diff, examplesRetained);
+        }
+
+        foreach (var marker in endpoint.Diffs.Where(d => d.Kind == DiffKind.ComparisonTruncated))
+        {
+            RenderTruncationMarker(html, marker);
+        }
+
+        html.Append("</tbody>\n</table>\n</div>\n");
+    }
+
+    private static void RenderDiffRow(StringBuilder html, string endpoint, DiffAggregateSnapshot diff, bool examplesRetained)
+    {
+        // With examples off nothing from a response body reaches the page, whatever the snapshot holds.
+        if (!examplesRetained)
+        {
+            diff = diff with { ExamplePrimary = null, ExampleShadow = null };
+        }
+
+        var missingLabel = examplesRetained ? "(absent)" : "(not retained)";
+        var (badgeClass, labelKey, label) = GetKindPresentation(diff);
+        var keyBase = endpoint + " | " + diff.Path + " | " + diff.Kind;
+
+        html.Append(CultureInfo.InvariantCulture, $"""
+            <tr role="row" data-row-key="{Encode(RowKey(diff))}"><td role="cell" class="cell-path">{CellLabel("col.path", "JSON path")}<code class="path" lang="en" dir="ltr">{Encode(diff.Path)}</code></td><td role="cell" class="cell-kind">{CellLabel("col.kind", "Difference")}<div class="kind">{Badge(badgeClass, null, labelKey, label)}<code class="kind-enum" lang="en" dir="ltr">{Encode(diff.Kind.ToString())}</code></div></td><td role="cell" class="num cell-count">{CellLabel("col.count", "Count")}<span class="numeric">{FormatNumber(diff.Count)}</span></td><td role="cell" class="cell-legacy">{CellLabel("col.legacy", "Legacy (primary)")}{RenderExample(diff.ExamplePrimary, missingLabel, keyBase + " | primary")}</td><td role="cell" class="cell-rewrite">{CellLabel("col.rewrite", "Rewrite (shadow)")}{RenderExample(diff.ExampleShadow, missingLabel, keyBase + " | shadow")}</td><td role="cell" class="cell-first">{CellLabel("col.first", "First seen")}{Time(diff.FirstSeen)}</td><td role="cell" class="cell-last">{CellLabel("col.last", "Last seen")}{Time(diff.LastSeen)}</td></tr>
+
+            """);
+    }
+
+    private static void RenderTruncationMarker(StringBuilder html, DiffAggregateSnapshot marker)
+    {
+        // The primary side of a marker carries the exceeded budget's name (kept even with examples off).
+        // It is diagnostic information, never shown as a legacy response value.
+        var budget = marker.ExamplePrimary;
+        string reason = budget switch
+        {
+            nameof(ComparisonTruncationReason.MaxDiffs) => BudgetReason(budget, "Maximum number of differences reached."),
+            nameof(ComparisonTruncationReason.MaxOutputBytes) => BudgetReason(budget, "Maximum comparison output size reached."),
+            nameof(ComparisonTruncationReason.MaxTraversalSteps) => BudgetReason(budget, "Maximum comparison work reached."),
+            _ => "<span data-i18n=\"budget.generic\">Comparison limit reached.</span>",
+        };
+
+        html.Append(CultureInfo.InvariantCulture, $"""
+            <tr role="row" class="row-truncated" data-row-key="{Encode(RowKey(marker))}"><td role="cell" class="cell-path">{CellLabel("col.path", "JSON path")}<code class="path" lang="en" dir="ltr">{Encode(marker.Path)}</code></td><td role="cell" class="cell-kind">{CellLabel("col.kind", "Difference")}<div class="kind">{Badge("badge-warning", IconAlert, "kind.truncated", "Comparison incomplete")}<code class="kind-enum" lang="en" dir="ltr">{Encode(marker.Kind.ToString())}</code></div></td><td role="cell" class="num cell-count">{CellLabel("col.count", "Count")}<span class="numeric">{FormatNumber(marker.Count)}</span></td><td role="cell" class="cell-reason" colspan="2">{CellLabel("col.reason", "Reason")}<div class="truncation-reason">{reason}<span data-i18n="budget.more">Additional differences may exist.</span></div></td><td role="cell" class="cell-first">{CellLabel("col.first", "First seen")}{Time(marker.FirstSeen)}</td><td role="cell" class="cell-last">{CellLabel("col.last", "Last seen")}{Time(marker.LastSeen)}</td></tr>
+
+            """);
+    }
+
+    /// <summary>Stable difference key within an endpoint: path and kind, as the store aggregates them.</summary>
+    private static string RowKey(DiffAggregateSnapshot diff) => diff.Path + " | " + diff.Kind;
+
+    private static string BudgetReason(string budget, string explanation) =>
+        $"<span><span data-i18n=\"budget.limit\">Limit reached:</span> <code lang=\"en\" dir=\"ltr\">{Encode(budget)}</code></span><span data-i18n=\"budget.{Encode(budget)}\">{explanation}</span>";
+
+    private static string RenderExample(string? value, string missingLabel, string key)
+    {
+        if (value is null)
+        {
+            return $"<code class=\"example example-missing\" lang=\"en\" dir=\"ltr\">{Encode(missingLabel)}</code>";
+        }
+
+        var preview = new StringBuilder();
+        var runes = 0;
+        var isLong = false;
+        foreach (var rune in value.EnumerateRunes())
+        {
+            if (runes++ == ExamplePreviewLength)
+            {
+                isLong = true;
+                break;
+            }
+
+            preview.Append(rune.ToString());
+        }
+
+        if (!isLong)
+        {
+            return $"<code class=\"example\" lang=\"en\" dir=\"ltr\">{Encode(value)}</code>";
+        }
+
+        return $"<details class=\"example-long\" data-key=\"{Encode(key)}\"><summary><code class=\"example example-preview\" lang=\"en\" dir=\"ltr\">{Encode(preview.ToString())}&hellip;</code><span class=\"show-full\" data-i18n=\"example.showFull\">Show full value</span></summary><code class=\"example\" lang=\"en\" dir=\"ltr\">{Encode(value)}</code></details>";
+    }
+
+    private static void RenderEmptyState(StringBuilder html, ShadowDiffStats stats)
+    {
+        var body = stats.Counters.Failed > 0
+            ? "<p data-i18n=\"empty.failed\">Shadow jobs have failed before comparison results could be recorded. Check the rewrite service and proxy logs.</p>\n"
+            : "<p><span data-i18n=\"empty.body\">Send a request through the proxy to compare your legacy API with its rewrite.</span><span class=\"auto-claim\"> <span data-i18n=\"empty.auto\">Results will appear here automatically.</span></span></p>\n<p data-i18n=\"empty.support\">ShadowDiff checks eligible requests in the background.</p>\n";
+
+        html.Append(CultureInfo.InvariantCulture, $"""
+            <div class="card empty-state">
+            <svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="8" width="13" height="24" rx="3"/><rect x="23" y="8" width="13" height="24" rx="3"/><path d="M8 15H13M8 20H13M8 25H11M27 15H32M27 20H32M27 25H30"/></svg>
+            <h3 class="empty-title" data-i18n="empty.title">No comparisons yet.</h3>
+            {body}<p class="manual-refresh"><a href="{DashboardPath}" data-focus-key="manual-refresh" data-i18n="empty.refresh">Refresh dashboard</a></p>
+            </div>
+
+            """);
+    }
+
+    private static void RenderFooter(StringBuilder html, ShadowDiffStats stats)
+    {
+        var year = stats.GeneratedAt.UtcDateTime.Year.ToString(CultureInfo.InvariantCulture);
+        html.Append(CultureInfo.InvariantCulture, $"""
+            <footer class="site-footer">
+            <div class="container footer-inner">
+            <div class="footer-top">
+            <a class="footer-brand" href="{PortfolioUrl}">{LogoSvg(24)}<span class="footer-identity"><strong>Imran Emon</strong><span data-i18n="footer.descriptor">Senior .NET Engineer</span></span></a>
+            <nav class="footer-links" aria-label="Footer" data-i18n-aria="footer.nav">
+            <a href="{PortfolioUrl}" data-i18n="footer.portfolio">Portfolio</a>
+            <a href="{GitHubUrl}">GitHub</a>
+            <a href="{RepositoryUrl}" data-i18n="footer.repo">ShadowDiff repository</a>
+            </nav>
+            </div>
+            <p class="footer-note" data-i18n="footer.note">ShadowDiff · Statistics are held in memory and reset when the proxy restarts. All times UTC.</p>
+            <div class="footer-bottom"><small>&copy; {year} Imran Emon</small><small>ShadowDiff</small></div>
+            </div>
+            </footer>
+
+            """);
+    }
+
+    /// <summary>Fixed label and badge class per kind; never derived from traffic.</summary>
+    private static (string BadgeClass, string Key, string Label) GetKindPresentation(DiffAggregateSnapshot diff) => diff.Kind switch
+    {
+        DiffKind.ValueMismatch when IsHttpStatus(diff.ExamplePrimary) && IsHttpStatus(diff.ExampleShadow)
+            => ("badge-warning", "kind.httpStatus", "HTTP status differs"),
+        DiffKind.ValueMismatch => ("badge-warning", "kind.value", "Value differs"),
+        DiffKind.TypeMismatch => ("badge-info", "kind.type", "Different types"),
+        DiffKind.MissingInShadow => ("badge-danger", "kind.missing", "Missing in rewrite"),
+        DiffKind.ExtraInShadow => ("badge-accent", "kind.extra", "Only in rewrite"),
+        DiffKind.ArrayLengthMismatch => ("badge-info", "kind.arrayLength", "Array length differs"),
+        DiffKind.NullMismatch => ("badge-warning", "kind.null", "Null on one side"),
+        DiffKind.ComparisonTruncated => ("badge-warning", "kind.truncated", "Comparison incomplete"),
+        _ => ("badge-neutral", "kind.other", "Other difference"),
+    };
+
+    /// <summary>Matches <c>^HTTP \d{3}$</c> (ASCII digits), the worker's status-mismatch example format.</summary>
+    private static bool IsHttpStatus(string? value) =>
+        value is { Length: 8 }
+        && value.StartsWith("HTTP ", StringComparison.Ordinal)
+        && char.IsAsciiDigit(value[5]) && char.IsAsciiDigit(value[6]) && char.IsAsciiDigit(value[7]);
+
+    private static string Badge(string badgeClass, string? icon, string key, string label) =>
+        icon is null
+            ? $"<span class=\"badge {badgeClass}\" data-i18n=\"{key}\">{label}</span>"
+            : $"<span class=\"badge {badgeClass}\">{Icon(icon, 14)}<span data-i18n=\"{key}\">{label}</span></span>";
+
+    private static string CellLabel(string key, string label) =>
+        $"<span class=\"cell-label\" aria-hidden=\"true\" data-i18n=\"{key}\">{label}</span>";
+
+    private static string Time(DateTimeOffset value) =>
+        $"<time class=\"numeric\" lang=\"en\" dir=\"ltr\" datetime=\"{Encode(FormatIso(value))}\">{Encode(FormatTimestamp(value))}</time>";
+
+    private static string LogoSvg(int size) =>
+        $"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size}\" height=\"{size}\" viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\" focusable=\"false\"><rect width=\"24\" height=\"24\" rx=\"5\" fill=\"var(--logo-bg, #0F5C5A)\"/><path fill=\"var(--logo-fg, #FFFFFF)\" d=\"{LogoPath}\"/></svg>";
+
+    private static string Icon(string paths, int size = 18) =>
+        $"<svg width=\"{size}\" height=\"{size}\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\">{paths}</svg>";
+
+    private const string IconCompare = "<path d=\"M7 4V20M17 4V20M4 8H10M14 16H20\"/>";
+    private const string IconDiff = "<path d=\"M12 4V10M9 7H15M9 17H15\"/><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"3\"/>";
+    private const string IconEndpoints = "<path d=\"M4 6H20M4 12H20M4 18H14\"/>";
+    private const string IconAlert = "<path d=\"M12 3L22 20H2Z\"/><path d=\"M12 10V14M12 17V17.5\"/>";
+    private const string IconCheck = "<path d=\"M5 12.5L10 17.5L19 7\"/>";
+    private const string IconDiamond = "<path d=\"M12 3L21 12L12 21L3 12Z\"/>";
+    private const string IconEye = "<path d=\"M2 12C4.5 7 8 5 12 5S19.5 7 22 12C19.5 17 16 19 12 19S4.5 17 2 12Z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>";
+    private const string IconShield = "<path d=\"M12 3L20 6V12C20 16.5 16.5 20 12 21C7.5 20 4 16.5 4 12V6Z\"/>";
+
+    private static string FormatNumber(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
+
+    private static string FormatNumber(decimal value) => value.ToString("N0", CultureInfo.InvariantCulture);
 
     private static string Encode(string value) => HtmlEncoder.Default.Encode(value);
 
-    private static string Format(DateTimeOffset value) => value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
+    private static string FormatTimestamp(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
+
+    private static string FormatIso(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 }
