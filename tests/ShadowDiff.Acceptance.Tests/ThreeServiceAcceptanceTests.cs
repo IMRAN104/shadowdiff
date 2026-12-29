@@ -192,7 +192,7 @@ public sealed class ThreeServiceAcceptanceTests
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var html = await response.Content.ReadAsStringAsync();
-            Assert.Contains("<title>ShadowDiff</title>", html, StringComparison.Ordinal);
+            Assert.Contains("<title data-i18n=\"doc.title\">Response comparisons · ShadowDiff</title>", html, StringComparison.Ordinal);
         }
 
         using (var withSlash = new HttpRequestMessage(HttpMethod.Get, "/shadowdiff/") { Headers = { Authorization = auth } })
