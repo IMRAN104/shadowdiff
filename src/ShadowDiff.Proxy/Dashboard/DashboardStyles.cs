@@ -187,6 +187,18 @@ internal static class DashboardStyles
           line-height: 1.7;
         }
 
+        /* Bengali labels and metadata need at least 14px and a 1.6+ line height to stay legible; the
+           13px English size and tighter line heights of these elements would otherwise apply. */
+        html[lang="bn"] .badge,
+        html[lang="bn"] .stat-sub,
+        html[lang="bn"] .diff-table caption,
+        html[lang="bn"] .diff-table th,
+        html[lang="bn"] .cell-label,
+        html[lang="bn"] .show-full {
+          font-size: var(--text-sm);
+          line-height: 1.7;
+        }
+
         code,
         pre,
         kbd,
@@ -1212,6 +1224,8 @@ internal static class DashboardStyles
         .endpoint-path {
           min-width: 0;
           font-family: var(--font-mono);
+          /* Keep every space visible: paths that differ only in whitespace must not look identical. */
+          white-space: break-spaces;
           overflow-wrap: anywhere;
           word-break: break-word;
         }
@@ -1247,6 +1261,27 @@ internal static class DashboardStyles
 
         .incomplete-note strong {
           color: var(--warning);
+        }
+
+        /* Shown when the page renders only part of a very large snapshot. */
+        .limit-note {
+          display: grid;
+          gap: var(--space-1);
+          padding: var(--space-3) var(--space-4);
+          border: 1px solid var(--border);
+          border-radius: var(--radius-md);
+          background: var(--surface-subtle);
+          color: var(--text-primary);
+          font-size: var(--text-sm);
+        }
+
+        .limit-note-title {
+          font-weight: var(--weight-semibold);
+        }
+
+        .limit-note code {
+          font-family: var(--font-mono);
+          overflow-wrap: anywhere;
         }
 
         /* Difference table */
@@ -1333,6 +1368,7 @@ internal static class DashboardStyles
         .path {
           font-family: var(--font-mono);
           font-size: 0.8125rem;
+          white-space: break-spaces;
           overflow-wrap: anywhere;
         }
 

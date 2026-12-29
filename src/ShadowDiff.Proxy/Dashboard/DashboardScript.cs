@@ -26,10 +26,16 @@ internal static class DashboardScript
           root.setAttribute("data-theme", theme);
           root.setAttribute("lang", lang === "bn" ? "bn" : "en");
           if (lang === "bn") {
-            // Hide the English server render until the body script has translated it.
-            // The timer is a safety net in case that script never runs.
+            // Hide the English server render until the body script has translated it. The timer is a
+            // safety net in case that script never runs. It starts only once parsing has finished
+            // (DOMContentLoaded), because the body script runs just before then: on a slow response
+            // a timer started here could expire mid-parse and expose English under lang="bn".
+            // DOMContentLoaded fires even if the body script throws, so the page is always revealed.
             root.classList.add("i18n-pending");
-            window.setTimeout(function () { root.classList.remove("i18n-pending"); }, 3000);
+            var arm = function () {
+              window.setTimeout(function () { root.classList.remove("i18n-pending"); }, 3000);
+            };
+            if (document.readyState === "loading") { document.addEventListener("DOMContentLoaded", arm); } else { arm(); }
           }
         })();
         """;
@@ -51,6 +57,7 @@ internal static class DashboardScript
             "refresh.resume": "Resume updates",
             "refresh.stopped": "Automatic updates stopped",
             "refresh.waiting": "Update on hold while text is selected",
+            "refresh.waitingFocus": "Update on hold while focus is on an item that will change",
             "status.error": "Couldn\u2019t update the dashboard. Showing the last successful snapshot.",
             "status.auth": "Dashboard access required. Reload the page to sign in again.",
             "status.paused": "Automatic updates paused.",
@@ -77,6 +84,7 @@ internal static class DashboardScript
             "refresh.resume": "হালনাগাদ চালু করুন",
             "refresh.stopped": "স্বয়ংক্রিয় হালনাগাদ বন্ধ",
             "refresh.waiting": "লেখা নির্বাচিত থাকায় হালনাগাদ অপেক্ষায় আছে",
+            "refresh.waitingFocus": "পরিবর্তন হবে এমন একটি অংশে ফোকাস থাকায় হালনাগাদ অপেক্ষায় আছে",
             "refresh.retry": "আবার চেষ্টা করুন",
             "status.error": "ড্যাশবোর্ড হালনাগাদ করা যায়নি। সর্বশেষ সফল স্ন্যাপশট দেখানো হচ্ছে।",
             "status.auth": "ড্যাশবোর্ডে প্রবেশাধিকার প্রয়োজন। আবার সাইন ইন করতে পেজটি রিলোড করুন।",
@@ -139,6 +147,12 @@ internal static class DashboardScript
             "endpoint.difference": "পার্থক্য",
             "endpoint.differences": "পার্থক্য",
             "endpoint.detailsUnavailable": "পার্থক্য শনাক্ত হয়েছে, কিন্তু সেগুলোর বিবরণ পাওয়া যাচ্ছে না।",
+            "endpoint.rowsOmitted.one": "এই এন্ডপয়েন্টের আরও {n}টি পার্থক্যের সারি দেখানো হয়নি।",
+            "endpoint.rowsOmitted.other": "এই এন্ডপয়েন্টের আরও {n}টি পার্থক্যের সারি দেখানো হয়নি।",
+            "limit.title": "স্ন্যাপশটের কেবল একটি অংশ দেখানো হচ্ছে",
+            "limit.endpoints": "{total}টি এন্ডপয়েন্টের মধ্যে {n}টি দেখানো হচ্ছে।",
+            "limit.rows": "{total}টি পার্থক্যের সারির মধ্যে {n}টি দেখানো হচ্ছে।",
+            "limit.json": "সব এন্ডপয়েন্টের সম্পূর্ণ তথ্য “JSON দেখুন” অংশে পাওয়া যাবে:",
             "endpoint.stoppedTitle": "তুলনা আগেই থেমে গেছে",
             "endpoint.stoppedBody": "তুলনার একটি সীমায় পৌঁছানো হয়েছে। আরও পার্থক্য থাকতে পারে।",
             "table.captionOn": "সর্বশেষ উদাহরণ · সময় UTC অনুযায়ী",
@@ -193,9 +207,15 @@ internal static class DashboardScript
 
           function has(dict, key) { return Object.prototype.hasOwnProperty.call(dict, key); }
 
+          // Template placeholders and the attribute that supplies each value, e.g. {n} from data-count.
+          var PLACEHOLDERS = { n: "data-count", total: "data-total" };
+
           function fill(template, el) {
-            var n = el.getAttribute("data-count");
-            return n === null ? template : template.split("{n}").join(n);
+            Object.keys(PLACEHOLDERS).forEach(function (name) {
+              var value = el.getAttribute(PLACEHOLDERS[name]);
+              if (value !== null) { template = template.split("{" + name + "}").join(value); }
+            });
+            return template;
           }
 
           function translateText(el) {
@@ -284,7 +304,12 @@ internal static class DashboardScript
           }
 
           window.addEventListener("storage", function (event) {
-            if (event.key === "ie.theme") {
+            if (event.key === null) {
+              // localStorage.clear() in another tab: both preferences are gone, so fall back to the defaults.
+              explicitTheme = null;
+              applyTheme(systemTheme());
+              setLanguage("en", false);
+            } else if (event.key === "ie.theme") {
               explicitTheme = event.newValue === "light" || event.newValue === "dark" ? event.newValue : null;
               applyTheme(explicitTheme || systemTheme());
             } else if (event.key === "ie.lang") {
@@ -302,7 +327,8 @@ internal static class DashboardScript
           var statusEl = document.getElementById("refresh-status");
           // pending is the token of the one request in flight; replacing or clearing it makes any
           // late response from that request stale, so it can never touch the page.
-          var paused = false, authBlocked = false, failures = 0, timer = null, pending = null, waiting = false;
+          // waiting is null or the reason ("selection" or "focus") a fetched snapshot is held in deferred.
+          var paused = false, authBlocked = false, failures = 0, timer = null, pending = null, waiting = null, deferred = null;
 
           function announce(key, tone) {
             if (!statusEl) { return; }
@@ -363,6 +389,14 @@ internal static class DashboardScript
             return { attr: null };
           }
 
+          // Whether the focused control has a counterpart in the incoming regions.
+          function survives(target, nextRegions) {
+            if (!target || !target.attr) { return true; }
+            return nextRegions.some(function (el) {
+              return Array.prototype.some.call(el.querySelectorAll("[" + target.attr + "]"), function (c) { return c.getAttribute(target.attr) === target.key; });
+            });
+          }
+
           function restoreFocus(target) {
             if (!target) { return; }
             var match = null;
@@ -377,11 +411,43 @@ internal static class DashboardScript
             try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
           }
 
-          function setWaiting(value) {
-            if (waiting === value) { return; }
-            waiting = value;
-            if (stateLabel && !paused && !authBlocked) { setKey(stateLabel, value ? "refresh.waiting" : "refresh.auto", false); }
+          function updateStateLabel() {
+            if (!stateLabel) { return; }
+            var key = authBlocked ? "refresh.stopped"
+              : waiting === "selection" ? "refresh.waiting"
+              : waiting === "focus" ? "refresh.waitingFocus"
+              : paused ? "refresh.paused" : "refresh.auto";
+            if (stateLabel.getAttribute("data-i18n") !== key) { setKey(stateLabel, key, false); }
           }
+
+          function setWaiting(reason) {
+            if (waiting === reason) { return; }
+            waiting = reason;
+            updateStateLabel();
+          }
+
+          function dropDeferred() {
+            deferred = null;
+            setWaiting(null);
+          }
+
+          // A held snapshot is applied as soon as the selection or focus that blocked it goes away,
+          // without another request. Paused polling only keeps a snapshot fetched by "Retry now".
+          function retryDeferred() {
+            if (!deferred || pending || authBlocked) { return; }
+            if (paused && !deferred.manual) { dropDeferred(); return; }
+            var held = deferred;
+            var result = apply(held.doc);
+            if (result === "deferred") { return; }
+            deferred = null;
+            settle(result === "invalid" ? "error" : result);
+          }
+
+          document.addEventListener("selectionchange", retryDeferred);
+          // focusout fires before the new element is focused, so the check runs once focus has settled.
+          var onFocusMove = function () { if (deferred) { setTimeout(retryDeferred, 0); } };
+          document.addEventListener("focusin", onFocusMove);
+          document.addEventListener("focusout", onFocusMove);
 
           // Open disclosures by stable key, kept even while a row is briefly absent from a snapshot.
           var openKeys = new Set();
@@ -481,10 +547,17 @@ internal static class DashboardScript
               pairs.push([current, next]);
             }
             var currentRegions = pairs.map(function (p) { return p[0]; });
-            if (isSelecting(currentRegions)) { setWaiting(true); return "deferred"; }
-            setWaiting(false);
-
+            if (isSelecting(currentRegions)) { setWaiting("selection"); return "deferred"; }
+            // A focused control that the new snapshot no longer has (for example the disclosure of an
+            // example that became short) would drop keyboard focus, so the update waits for focus to move.
             var focusTarget = focusKey(currentRegions);
+            if (!survives(focusTarget, pairs.map(function (p) { return p[1]; }))) { setWaiting("focus"); return "deferred"; }
+            setWaiting(null);
+
+            // Read open states from the DOM now: a queued toggle event may not have reached openKeys yet.
+            main.querySelectorAll("details[data-key]").forEach(function (d) {
+              if (d.open) { openKeys.add(d.getAttribute("data-key")); } else { openKeys.delete(d.getAttribute("data-key")); }
+            });
             var anchor = findAnchor();
             pairs.forEach(function (pair) {
               var node = document.importNode(pair[1], true);
@@ -503,7 +576,8 @@ internal static class DashboardScript
 
           function blockForAuth() {
             authBlocked = true;
-            waiting = false;
+            deferred = null;
+            waiting = null;
             if (timer !== null) { clearTimeout(timer); timer = null; }
             hideRetry();
             if (pauseButton) {
@@ -511,7 +585,7 @@ internal static class DashboardScript
               pauseButton.disabled = true;
             }
             root.setAttribute("data-paused", "");
-            if (stateLabel) { setKey(stateLabel, "refresh.stopped", false); }
+            updateStateLabel();
             announce("status.auth", "error");
           }
 
@@ -527,6 +601,8 @@ internal static class DashboardScript
               blockForAuth();
             } else {
               failures++;
+              // The snapshot on hold (if any) is superseded by the failure, and so is its waiting label.
+              dropDeferred();
               if (retryButton) { retryButton.hidden = false; }
               announce("status.error", "error");
               schedule(Math.min(interval * Math.pow(2, failures - 1), 30000));
@@ -553,6 +629,7 @@ internal static class DashboardScript
                 if (stale()) { return "stale"; }
                 var doc = new DOMParser().parseFromString(text, "text/html");
                 var result = apply(doc);
+                if (result === "deferred") { deferred = { doc: doc, manual: token.manual }; } else { deferred = null; }
                 return result === "invalid" ? "error" : result;
               });
             }).catch(function () {
@@ -569,10 +646,11 @@ internal static class DashboardScript
           function setPaused(value) {
             if (authBlocked) { return; }
             paused = value;
-            waiting = false;
+            deferred = null;
+            waiting = null;
             if (paused) { root.setAttribute("data-paused", ""); } else { root.removeAttribute("data-paused"); }
             if (pauseButton) { setKey(pauseButton, paused ? "refresh.resume" : "refresh.pause", true); }
-            if (stateLabel) { setKey(stateLabel, paused ? "refresh.paused" : "refresh.auto", false); }
+            updateStateLabel();
             announce(paused ? "status.paused" : "status.resumed", "info");
             if (paused) { cancelPending(); }
             schedule(0);
