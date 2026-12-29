@@ -348,3 +348,345 @@ const rowKeys = (env, endpoint) => env.document.querySelectorAll("article[data-e
 async function pollOnce(env, status = 200, page = "updated") {
   await env.advance(5000);
   const call = env.pendingCalls().at(-1);
+  assert.ok(call, "expected a request in flight");
+  call.respond(status, pages[page] ?? page);
+  await env.advance(0);
+  return call;
+}
+
+const scenarios = {
+  async first_refresh_waits_one_interval_and_uses_same_origin_no_store() {
+    const env = await boot();
+    await env.advance(4999);
+    assert.equal(env.calls.length, 0);
+    await env.advance(1);
+    assert.equal(env.calls.length, 1);
+    const { url, init } = env.calls[0];
+    assert.equal(url, "/shadowdiff");
+    assert.equal(init.credentials, "same-origin");
+    assert.equal(init.cache, "no-store");
+    assert.equal(init.headers.Accept, "text/html");
+  },
+
+  async successful_refresh_updates_regions_but_keeps_shell() {
+    const env = await boot();
+    const header = $(env, "header.site-header"), pause = $(env, "#refresh-toggle"), mainEl = $(env, "#main");
+    const before = snapshot(env);
+    await pollOnce(env);
+    assert.notEqual(snapshot(env), before);
+    assert.match(snapshot(env), /2024-01-01 00:00:05 UTC/);
+    assert.equal($(env, "header.site-header"), header);
+    assert.equal($(env, "#refresh-toggle"), pause);
+    assert.equal($(env, "#main"), mainEl);
+    assert.equal(env.document.querySelectorAll("script").length, 2, "no scripts imported from the response");
+    assert.equal(statusText(env), "", "successful refreshes are not announced");
+    await env.advance(5000);
+    assert.equal(env.calls.length, 2, "next request is scheduled after the previous one settles");
+  },
+
+  async only_one_request_in_flight_and_timeout_aborts_it() {
+    const env = await boot();
+    await env.advance(5000);
+    await env.advance(14999);
+    assert.equal(env.calls.length, 1);
+    assert.ok(!env.calls[0].aborted);
+    await env.advance(1);
+    assert.ok(env.calls[0].aborted, "request aborted after 15 seconds");
+    assert.equal(statusText(env), EN_ERROR);
+    await env.advance(5000);
+    assert.equal(env.calls.length, 2);
+  },
+
+  async pause_cancels_request_before_headers() {
+    const env = await boot();
+    const before = snapshot(env);
+    await env.advance(5000);
+    const call = env.calls[0];
+    $(env, "#refresh-toggle").click();
+    assert.ok(call.aborted, "pending request aborted on pause");
+    call.respond(200, pages.updated);
+    await env.advance(0);
+    assert.equal(snapshot(env), before);
+    assert.equal(statusText(env), "Automatic updates paused.");
+    assert.equal($(env, "#refresh-toggle").textContent, "Resume updates");
+    assert.equal($(env, "#refresh-toggle").getAttribute("aria-label"), "Resume updates");
+    await env.advance(120000);
+    assert.equal(env.calls.length, 1, "no polling while paused");
+  },
+
+  async pause_discards_response_whose_body_arrives_later() {
+    const env = await boot();
+    const before = snapshot(env);
+    await env.advance(5000);
+    const call = env.calls[0];
+    call.respond(200, pages.updated, true);
+    await env.advance(0);
+    $(env, "#refresh-toggle").click();
+    call.releaseText();
+    await env.advance(0);
+    assert.equal(snapshot(env), before, "late body must not replace content after pause");
+    assert.equal(statusText(env), "Automatic updates paused.");
+    $(env, "#refresh-toggle").click();
+    assert.equal(statusText(env), "Automatic updates resumed.");
+    await env.advance(0);
+    assert.equal(env.calls.length, 2, "resume refreshes immediately");
+    env.calls[1].respond(200, pages.updated);
+    await env.advance(0);
+    assert.notEqual(snapshot(env), before);
+  },
+
+  async authentication_failure_stops_polling_and_locks_controls() {
+    const env = await boot();
+    await pollOnce(env, 401, "");
+    const pause = $(env, "#refresh-toggle");
+    assert.equal(statusText(env), EN_AUTH);
+    assert.equal($(env, "#refresh-status").getAttribute("data-tone"), "error");
+    assert.ok(pause.disabled, "pause control disabled");
+    assert.ok($(env, "#refresh-retry").hidden, "retry hidden");
+    assert.equal($(env, "#refresh-label").textContent, "Automatic updates stopped");
+    pause.click();
+    pause.dispatchEvent({ type: "click" });
+    $(env, "#refresh-retry").dispatchEvent({ type: "click" });
+    assert.equal(statusText(env), EN_AUTH, "auth warning is preserved");
+    await env.advance(300000);
+    assert.equal(env.calls.length, 1, "no automatic retries after 401/403");
+  },
+
+  async forbidden_is_treated_as_authentication_failure() {
+    const env = await boot();
+    await pollOnce(env, 403, "");
+    assert.equal(statusText(env), EN_AUTH);
+    await env.advance(300000);
+    assert.equal(env.calls.length, 1);
+  },
+
+  async failures_back_off_and_keep_last_snapshot() {
+    const env = await boot();
+    const before = snapshot(env);
+    const delays = [];
+    let last = 0;
+    for (let i = 0; i < 5; i++) {
+      for (let waited = 0; ; waited += 1000) {
+        if (env.pendingCalls().length) { break; }
+        assert.ok(waited <= 60000, "request expected");
+        await env.advance(1000);
+      }
+      delays.push(env.now - last);
+      env.pendingCalls()[0].respond(i === 0 ? 200 : 500, i === 0 ? "<html><body>login</body></html>" : "");
+      await env.advance(0);
+      last = env.now;
+      assert.equal(statusText(env), EN_ERROR);
+      assert.equal(snapshot(env), before);
+      assert.equal($(env, "#refresh-retry").hidden, false);
+    }
+    assert.deepEqual(delays, [5000, 5000, 10000, 20000, 30000]);
+  },
+
+  async retry_recovery_moves_focus_to_pause_control() {
+    const env = await boot();
+    await pollOnce(env, 500, "");
+    const retry = $(env, "#refresh-retry");
+    retry.focus();
+    retry.click();
+    assert.equal(env.pendingCalls().length, 1, "retry fetches immediately");
+    env.pendingCalls()[0].respond(200, pages.updated);
+    await env.advance(0);
+    assert.ok(retry.hidden);
+    assert.equal(env.document.activeElement, $(env, "#refresh-toggle"), "focus moved to the permanent control");
+    assert.equal(statusText(env), "Connection restored. The dashboard is up to date.");
+    await env.advance(5000);
+    assert.equal(env.calls.length, 3, "interval reset after recovery");
+  },
+
+  async retry_works_while_paused() {
+    const env = await boot();
+    await pollOnce(env, 500, "");
+    $(env, "#refresh-toggle").click();
+    $(env, "#refresh-retry").click();
+    env.pendingCalls()[0].respond(200, pages.updated);
+    await env.advance(0);
+    assert.match(snapshot(env), /00:00:05/);
+    await env.advance(120000);
+    assert.equal(env.calls.length, 2, "still paused after a manual retry");
+  },
+
+  async refresh_preserves_endpoint_and_row_order() {
+    const env = await boot();
+    assert.deepEqual(endpointKeys(env), ["GET /a", "GET /b"]);
+    assert.deepEqual(rowKeys(env, "GET /a"), ["$.x | ValueMismatch", "$.y | TypeMismatch"]);
+    await pollOnce(env);
+    assert.deepEqual(endpointKeys(env), ["GET /a", "GET /b", "GET /c"], "existing order kept, new endpoint appended");
+    assert.deepEqual(rowKeys(env, "GET /a"), ["$.x | ValueMismatch", "$.y | TypeMismatch", "$.new | ExtraInShadow", "$ | ComparisonTruncated"]);
+    const counts = env.document.querySelectorAll("article[data-endpoint-key]")[0].querySelector(".endpoint-counts").textContent;
+    assert.match(counts, /^9 compared/, "content comes from the new snapshot");
+    // A further refresh with the original server order still keeps what is on screen.
+    await pollOnce(env, 200, "initial");
+    assert.deepEqual(endpointKeys(env), ["GET /a", "GET /b"]);
+    assert.deepEqual(rowKeys(env, "GET /a"), ["$.x | ValueMismatch", "$.y | TypeMismatch"]);
+  },
+
+  async focused_summary_does_not_block_refresh_and_keeps_focus() {
+    const env = await boot();
+    const before = snapshot(env);
+    const summary = $(env, "details.pipeline-help").querySelector("summary");
+    summary.focus();
+    await pollOnce(env);
+    assert.notEqual(snapshot(env), before, "focus inside the region no longer defers the update");
+    const active = env.document.activeElement;
+    assert.notEqual(active, summary, "content was replaced");
+    assert.equal(active.tagName, "SUMMARY");
+    assert.equal(active.parentNode.getAttribute("data-key"), "pipeline-help", "focus moved to the same control");
+    assert.equal($(env, "#refresh-label").textContent, "Auto-refresh every 5s");
+  },
+
+  async focus_on_unkeyed_element_falls_back_to_main() {
+    const env = await boot();
+    const before = snapshot(env);
+    $(env, ".endpoint-counts").focus();
+    await pollOnce(env);
+    assert.notEqual(snapshot(env), before);
+    assert.equal(env.document.activeElement, $(env, "#main"));
+  },
+
+  async text_selection_defers_update_and_shows_waiting_state() {
+    const env = await boot();
+    const before = snapshot(env);
+    env.window.getSelection = () => ({ rangeCount: 1, isCollapsed: false, containsNode: () => true });
+    await pollOnce(env);
+    assert.equal(snapshot(env), before, "update deferred while text is selected");
+    assert.equal($(env, "#refresh-label").textContent, "Update on hold while text is selected");
+    assert.equal(statusText(env), "", "waiting is shown, not announced");
+    env.window.getSelection = () => ({ rangeCount: 0, isCollapsed: true, containsNode: () => false });
+    await pollOnce(env);
+    assert.notEqual(snapshot(env), before);
+    assert.equal($(env, "#refresh-label").textContent, "Auto-refresh every 5s");
+  },
+
+  async retry_during_automatic_request_starts_fresh_request() {
+    const env = await boot();
+    await pollOnce(env, 500, "");
+    await env.advance(5000);
+    assert.equal(env.pendingCalls().length, 1, "automatic backoff request in flight");
+    const automatic = env.pendingCalls()[0];
+    $(env, "#refresh-retry").click();
+    assert.ok(automatic.aborted, "automatic request replaced");
+    assert.equal(env.calls.length, 3, "retry started a new request");
+    env.calls[2].respond(200, pages.updated);
+    await env.advance(0);
+    assert.match(snapshot(env), /00:00:05/);
+    assert.equal(statusText(env), "Connection restored. The dashboard is up to date.");
+  },
+
+  async open_disclosures_survive_refresh() {
+    const env = await boot();
+    const details = $(env, "details.example-long");
+    details.open = true;
+    details.dispatchEvent({ type: "toggle" });
+    const help = $(env, "details.pipeline-help");
+    help.open = true;
+    help.dispatchEvent({ type: "toggle" });
+    await pollOnce(env);
+    assert.notEqual($(env, "details.example-long"), details, "content was replaced");
+    assert.ok($(env, "details.example-long").open);
+    assert.ok($(env, "details.pipeline-help").open);
+  },
+
+  async scroll_anchor_compensates_for_inserted_content() {
+    const env = await boot("initial", { layout: true });
+    const topOf = (key) => env.document.querySelectorAll("article[data-endpoint-key]")
+      .find((a) => a.getAttribute("data-endpoint-key") === key).getBoundingClientRect().top;
+    const before = topOf("GET /a");
+    await pollOnce(env);
+    assert.ok(env.window.scrollY > 0, "scroll adjusted for the new banner above");
+    assert.equal(topOf("GET /a"), before);
+  },
+
+  async hidden_document_skips_polling() {
+    const env = await boot();
+    env.document.hidden = true;
+    await env.advance(20000);
+    assert.equal(env.calls.length, 0);
+    env.document.hidden = false;
+    await env.advance(5000);
+    assert.equal(env.calls.length, 1);
+  },
+
+  async invalid_snapshot_is_an_error() {
+    const env = await boot();
+    const before = snapshot(env);
+    await pollOnce(env, 200, "<html><body><main id=\"main\"></main></body></html>");
+    assert.equal(snapshot(env), before);
+    assert.equal(statusText(env), EN_ERROR);
+  },
+
+  async saved_bengali_hides_page_until_translated() {
+    const env = createEnvironment(pages.initial, { storage: { "ie.lang": "bn" } });
+    env.run(input.bootstrap);
+    assert.equal(env.document.documentElement.getAttribute("lang"), "bn");
+    assert.ok(env.document.documentElement.classList.contains("i18n-pending"), "hidden before translation");
+    env.run(input.main);
+    assert.ok(!env.document.documentElement.classList.contains("i18n-pending"), "shown after translation");
+    assert.equal($(env, "title").textContent, "রেসপন্স তুলনা · ShadowDiff");
+    assert.equal($(env, "#page-title").textContent, "রেসপন্স তুলনা");
+    await pollOnce(env);
+    assert.equal($(env, '[data-i18n="endpoints.title"]').textContent, "এন্ডপয়েন্ট", "refreshed content translated");
+    assert.equal($(env, "code.kind-enum").textContent, "ValueMismatch", "enum names stay English");
+  },
+
+  async bootstrap_failsafe_reveals_page_without_body_script() {
+    const env = createEnvironment(pages.initial, { storage: { "ie.lang": "bn" } });
+    env.run(input.bootstrap);
+    await env.advance(2999);
+    assert.ok(env.document.documentElement.classList.contains("i18n-pending"));
+    await env.advance(1);
+    assert.ok(!env.document.documentElement.classList.contains("i18n-pending"));
+  },
+
+  async english_default_never_hides_page() {
+    const env = createEnvironment(pages.initial);
+    env.run(input.bootstrap);
+    assert.equal(env.document.documentElement.getAttribute("lang"), "en");
+    assert.ok(!env.document.documentElement.classList.contains("i18n-pending"));
+  },
+
+  async language_switch_persists_and_restores_english() {
+    const env = await boot();
+    const select = $(env, "#language");
+    select.value = "bn";
+    select.dispatchEvent({ type: "change" });
+    assert.equal(env.storage.get("ie.lang"), "bn");
+    assert.equal($(env, "#refresh-toggle").getAttribute("aria-label"), "হালনাগাদ থামান");
+    select.value = "en";
+    select.dispatchEvent({ type: "change" });
+    assert.equal($(env, "#page-title").textContent, "Response comparisons");
+    assert.equal($(env, "title").textContent, "Response comparisons · ShadowDiff");
+  },
+
+  async theme_toggle_persists_choice() {
+    const env = await boot();
+    const toggle = $(env, "#theme-toggle");
+    assert.equal(env.document.documentElement.getAttribute("data-theme"), "light");
+    toggle.click();
+    assert.equal(env.document.documentElement.getAttribute("data-theme"), "dark");
+    assert.equal(toggle.getAttribute("aria-pressed"), "true");
+    assert.equal(env.storage.get("ie.theme"), "dark");
+  }
+};
+
+(async () => {
+  if (listOnly) { console.log(Object.keys(scenarios).join("\n")); return; }
+  const name = process.argv[3];
+  const selected = name ? [name] : Object.keys(scenarios);
+  let failed = 0;
+  for (const s of selected) {
+    if (!scenarios[s]) { console.error("Unknown scenario: " + s); process.exitCode = 2; return; }
+    try {
+      await scenarios[s]();
+      console.log("PASS " + s);
+    } catch (e) {
+      failed++;
+      console.error("FAIL " + s + "\n" + (e && e.stack || e));
+    }
+  }
+  process.exitCode = failed ? 1 : 0;
+})();
