@@ -16,6 +16,6 @@ For an overview, quickstart, configuration table, and test summary, start with t
 ## Codebase map
 
 - `src/ShadowDiff.Core/`: standalone semantic JSON diff engine, path parser/patterns, numeric comparison, redaction, and per-comparison budgets (no ASP.NET dependency).
-- `src/ShadowDiff.Proxy/`: ASP.NET Core / YARP reverse proxy, tee middleware, bounded channel queue, background shadow worker, HTTP shadow client, in-memory diff store, Basic-auth diagnostics endpoints, and server-rendered HTML dashboard.
+- `src/ShadowDiff.Proxy/`: ASP.NET Core / YARP reverse proxy, tee middleware, bounded channel queue, background shadow worker, HTTP shadow client, in-memory diff store, Basic-auth diagnostics endpoints, and server-rendered HTML dashboard (light/dark theme, English/Bengali interface, pausable in-place refresh).
 - `demo/LegacyApi/` and `demo/RewriteApi/`: standalone demo services where `RewriteApi` introduces three deliberate bugs plus per-request noise fields.
 - `tests/`: xUnit test suites for Core (`ShadowDiff.Core.Tests`), Proxy (`ShadowDiff.Proxy.Tests`), and in-process three-service acceptance (`ShadowDiff.Acceptance.Tests`).
