@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Time.Testing;
 using ShadowDiff.Core.Diffing;
 using ShadowDiff.Proxy.Dashboard;
@@ -13,20 +15,29 @@ public class DashboardTests
     // Mirrors the app's HTTP JSON settings (web defaults + string enums).
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
 
+    private static readonly ShadowCounters ZeroCounters = new(0, 0, 0, 0, 0, 0, 0, 0, 0);
+
     [Fact]
-    public void Renders_auto_refresh_counters_and_html_encoded_values()
+    public void Renders_counters_and_html_encoded_values_without_traffic_in_scripts()
     {
         var stats = Stats(store =>
             store.Record("GET", "/search/<script>", [new JsonDiff("$.name", DiffKind.ValueMismatch, "\"<b>x</b>\"", "\"y\"")], TestJobs.Epoch));
 
         var html = DashboardRenderer.Render(stats);
 
-        Assert.Contains("<meta http-equiv=\"refresh\" content=\"5\">", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("<script>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("<b>x</b>", html, StringComparison.Ordinal);
         Assert.Contains("&lt;script&gt;", html, StringComparison.Ordinal);
         Assert.Contains("ValueMismatch", html, StringComparison.Ordinal);
         Assert.Contains("2024-01-01 00:00:00 UTC", html, StringComparison.Ordinal);
+        Assert.Contains("<time class=\"numeric\" lang=\"en\" dir=\"ltr\" datetime=\"2024-01-01T00:00:00Z\">2024-01-01 00:00:00 UTC</time>", html, StringComparison.Ordinal);
+
+        // Traffic cannot introduce executable markup: the only scripts are the two static constants.
+        var scripts = ScriptBodies(html);
+        Assert.Equal(2, scripts.Count);
+        Assert.Equal(DashboardScript.Bootstrap, scripts[0]);
+        Assert.Equal(DashboardScript.Main, scripts[1]);
+        Assert.Equal(2, CountOccurrences(html, "<script"));
+        Assert.DoesNotContain("on" + "error=", html, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -42,6 +53,8 @@ public class DashboardTests
         Assert.DoesNotContain("alice@example.com", html, StringComparison.Ordinal);
         Assert.Contains("(not retained)", html, StringComparison.Ordinal);
         Assert.DoesNotContain("(absent)", html, StringComparison.Ordinal);
+        Assert.Contains("Examples off", html, StringComparison.Ordinal);
+        Assert.Contains("Response values are not retained. Paths, difference types and counts remain available.", html, StringComparison.Ordinal);
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(stats, WebJson));
         Assert.False(doc.RootElement.GetProperty("examplesRetained").GetBoolean());
     }
@@ -49,7 +62,35 @@ public class DashboardTests
     [Fact]
     public void Renders_empty_state()
     {
-        Assert.Contains("No comparisons yet.", DashboardRenderer.Render(Stats(_ => { })), StringComparison.Ordinal);
+        var html = DashboardRenderer.Render(Stats(_ => { }));
+
+        Assert.Contains("No comparisons yet.", html, StringComparison.Ordinal);
+        Assert.Contains("Send a request through the proxy to compare your legacy API with its rewrite.", html, StringComparison.Ordinal);
+        Assert.Contains("class=\"auto-claim\"", html, StringComparison.Ordinal);
+        Assert.Contains("No endpoints yet", html, StringComparison.Ordinal);
+        Assert.Contains("Pipeline health", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Shadow jobs have failed", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Empty_state_with_failures_uses_failure_copy()
+    {
+        var html = DashboardRenderer.Render(Direct(counters: ZeroCounters with { Failed = 3 }));
+
+        Assert.Contains("Shadow jobs have failed before comparison results could be recorded. Check the rewrite service and proxy logs.", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Results will appear here automatically.", html, StringComparison.Ordinal);
+        Assert.Contains("stat-value numeric tone-danger\">3<", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Zero_comparisons_never_claim_success()
+    {
+        var html = DashboardRenderer.Render(Direct());
+
+        Assert.DoesNotContain("badge badge-success", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("banner banner-success", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("No drift", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("tone-", BodyBetween(html, "<dl class=\"summary-grid\">", "</dl>"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -58,7 +99,20 @@ public class DashboardTests
         var html = DashboardRenderer.Render(Stats(store => store.Record("GET", "/health", [], TestJobs.Epoch)));
 
         Assert.Contains("GET /health", html, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"method\" lang=\"en\" dir=\"ltr\">GET</span> <span class=\"endpoint-path\" lang=\"en\" dir=\"ltr\">/health</span>", html, StringComparison.Ordinal);
         Assert.Contains("No drift.", html, StringComparison.Ordinal);
+        Assert.Contains("banner banner-success", html, StringComparison.Ordinal);
+        Assert.Contains("All recorded comparisons matched under the configured rules.", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<table", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Endpoint_without_valid_method_renders_whole_string()
+    {
+        var html = DashboardRenderer.Render(Direct(endpoints: [new EndpointSnapshot("get/odd path", 1, 0, 0, [])]));
+
+        Assert.Contains("<span class=\"endpoint-path\" lang=\"en\" dir=\"ltr\">get/odd path</span>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"method\"", html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -68,16 +122,16 @@ public class DashboardTests
             store => store.Record("GET", "/orders/1", [new JsonDiff("$.discount", DiffKind.MissingInShadow, "5", null)], TestJobs.Epoch),
             retainExamples: true));
 
-        Assert.Contains("(absent)", html, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"example example-missing\" lang=\"en\" dir=\"ltr\">(absent)</code>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("(not retained)", html, StringComparison.Ordinal);
+        Assert.Contains("Examples on", html, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Wraps_tables_in_scrollable_containers_with_viewport_meta()
+    public void Differences_use_semantic_table_with_responsive_wrapper_and_viewport_meta()
     {
         var html = DashboardRenderer.Render(Stats(store =>
             store.Record("GET", "/orders/1", [new JsonDiff("$.total", DiffKind.ValueMismatch, "42.75", "43")], TestJobs.Epoch)));
-        var normalized = html.ReplaceLineEndings("\n");
 
         Assert.Contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">", normalized, StringComparison.Ordinal);
         Assert.Contains(".table-wrap { overflow-x: auto;", normalized, StringComparison.Ordinal);
