@@ -348,3 +348,256 @@ internal static class DashboardScript
             return regions.some(function (el) { return selection.containsNode(el, true); });
           }
 
+          // Focus inside a region (for example a clicked <summary>) does not block the update. It is
+          // moved to the same control in the new snapshot: the summary of the details with the same
+          // data-key, or the element with the same data-focus-key. Anything else falls back to main.
+          function focusKey(regions) {
+            var active = document.activeElement;
+            if (!active || active === document.body) { return null; }
+            if (!regions.some(function (el) { return el.contains(active); })) { return null; }
+            if (active.hasAttribute("data-focus-key")) { return { attr: "data-focus-key", key: active.getAttribute("data-focus-key"), summary: false }; }
+            var details = active.tagName === "SUMMARY" ? active.parentNode : null;
+            if (details && details.tagName === "DETAILS" && details.hasAttribute("data-key")) {
+              return { attr: "data-key", key: details.getAttribute("data-key"), summary: true };
+            }
+            return { attr: null };
+          }
+
+          function restoreFocus(target) {
+            if (!target) { return; }
+            var match = null;
+            if (target.attr) {
+              var candidates = main.querySelectorAll("[" + target.attr + "]");
+              for (var i = 0; i < candidates.length && !match; i++) {
+                if (candidates[i].getAttribute(target.attr) === target.key) { match = candidates[i]; }
+              }
+              if (match && target.summary) { match = match.querySelector("summary"); }
+            }
+            var el = match || main;
+            try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+          }
+
+          function setWaiting(value) {
+            if (waiting === value) { return; }
+            waiting = value;
+            if (stateLabel && !paused && !authBlocked) { setKey(stateLabel, value ? "refresh.waiting" : "refresh.auto", false); }
+          }
+
+          // Open disclosures by stable key, kept even while a row is briefly absent from a snapshot.
+          var openKeys = new Set();
+          main.addEventListener("toggle", function (event) {
+            var d = event.target;
+            if (!d || d.tagName !== "DETAILS" || !d.hasAttribute("data-key")) { return; }
+            if (d.open) { openKeys.add(d.getAttribute("data-key")); } else { openKeys.delete(d.getAttribute("data-key")); }
+          }, true);
+
+          function keyed(parent, attr) {
+            var out = [];
+            if (!parent) { return out; }
+            for (var i = 0; i < parent.children.length; i++) {
+              if (parent.children[i].hasAttribute(attr)) { out.push(parent.children[i]); }
+            }
+            return out;
+          }
+
+          function byKey(elements, attr) {
+            var map = new Map();
+            elements.forEach(function (el) { map.set(el.getAttribute(attr), el); });
+            return map;
+          }
+
+          // Reorders the keyed children of next so keys already on screen keep their current order and
+          // new keys follow in server order. Truncation markers stay after the difference rows.
+          function keepOrder(previous, next, attr) {
+            var rank = new Map();
+            keyed(previous, attr).forEach(function (el, i) { rank.set(el.getAttribute(attr), i); });
+            var items = keyed(next, attr).map(function (el, i) {
+              var known = rank.has(el.getAttribute(attr));
+              return {
+                el: el,
+                group: el.classList.contains("row-truncated") ? 1 : 0,
+                known: known ? 0 : 1,
+                order: known ? rank.get(el.getAttribute(attr)) : i
+              };
+            });
+            items.sort(function (a, b) { return a.group - b.group || a.known - b.known || a.order - b.order; });
+            items.forEach(function (item) { next.appendChild(item.el); });
+          }
+
+          function reconcile(current, next) {
+            var list = next.querySelector(".endpoint-list");
+            if (!list) { return; }
+            var oldList = current.querySelector(".endpoint-list");
+            keepOrder(oldList, list, "data-endpoint-key");
+            var oldArticles = byKey(keyed(oldList, "data-endpoint-key"), "data-endpoint-key");
+            keyed(list, "data-endpoint-key").forEach(function (article) {
+              var old = oldArticles.get(article.getAttribute("data-endpoint-key"));
+              var body = article.querySelector("tbody");
+              if (old && body) { keepOrder(old.querySelector("tbody"), body, "data-row-key"); }
+            });
+          }
+
+          function visible(rect) { return rect.bottom > 0 && rect.top < window.innerHeight; }
+
+          // The first visible difference row, or the endpoint card whose heading is on screen.
+          function findAnchor() {
+            var candidates = main.querySelectorAll("article[data-endpoint-key], tr[data-row-key]");
+            var fallback = null;
+            for (var i = 0; i < candidates.length; i++) {
+              var el = candidates[i], rect = el.getBoundingClientRect();
+              if (!visible(rect)) { continue; }
+              var article = el.tagName === "ARTICLE" ? el : el.closest("article[data-endpoint-key]");
+              if (!article) { continue; }
+              var anchor = {
+                endpoint: article.getAttribute("data-endpoint-key"),
+                row: el === article ? null : el.getAttribute("data-row-key"),
+                top: rect.top
+              };
+              if (el === article && rect.top < 0) { fallback = fallback || anchor; continue; }
+              return anchor;
+            }
+            return fallback;
+          }
+
+          function restoreAnchor(anchor) {
+            if (!anchor) { return; }
+            var article = byKey(keyed(main.querySelector(".endpoint-list"), "data-endpoint-key"), "data-endpoint-key").get(anchor.endpoint);
+            if (!article) { return; }
+            var target = article;
+            if (anchor.row !== null) {
+              target = byKey(keyed(article.querySelector("tbody"), "data-row-key"), "data-row-key").get(anchor.row) || article;
+              if (target === article) { return; }
+            }
+            var delta = target.getBoundingClientRect().top - anchor.top;
+            if (delta !== 0) { window.scrollBy(0, delta); }
+          }
+
+          function apply(doc) {
+            var pairs = [];
+            for (var i = 0; i < REGIONS.length; i++) {
+              var current = region(document, REGIONS[i]);
+              var next = region(doc, REGIONS[i]);
+              if (!current || !next) { return "invalid"; }
+              pairs.push([current, next]);
+            }
+            var currentRegions = pairs.map(function (p) { return p[0]; });
+            if (isSelecting(currentRegions)) { setWaiting(true); return "deferred"; }
+            setWaiting(false);
+
+            var focusTarget = focusKey(currentRegions);
+            var anchor = findAnchor();
+            pairs.forEach(function (pair) {
+              var node = document.importNode(pair[1], true);
+              node.querySelectorAll("script").forEach(function (s) { s.remove(); });
+              reconcile(pair[0], node);
+              pair[0].replaceWith(node);
+            });
+            main.querySelectorAll("details[data-key]").forEach(function (d) {
+              if (openKeys.has(d.getAttribute("data-key"))) { d.open = true; }
+            });
+            applyLanguage(main);
+            restoreAnchor(anchor);
+            restoreFocus(focusTarget);
+            return "ok";
+          }
+
+          function blockForAuth() {
+            authBlocked = true;
+            waiting = false;
+            if (timer !== null) { clearTimeout(timer); timer = null; }
+            hideRetry();
+            if (pauseButton) {
+              if (document.activeElement === pauseButton) { main.focus(); }
+              pauseButton.disabled = true;
+            }
+            root.setAttribute("data-paused", "");
+            if (stateLabel) { setKey(stateLabel, "refresh.stopped", false); }
+            announce("status.auth", "error");
+          }
+
+          function settle(outcome) {
+            if (outcome === "ok") {
+              if (failures > 0) { announce("status.recovered", "info"); }
+              failures = 0;
+              hideRetry();
+              schedule(interval);
+            } else if (outcome === "deferred") {
+              schedule(interval);
+            } else if (outcome === "auth") {
+              blockForAuth();
+            } else {
+              failures++;
+              if (retryButton) { retryButton.hidden = false; }
+              announce("status.error", "error");
+              schedule(Math.min(interval * Math.pow(2, failures - 1), 30000));
+            }
+          }
+
+          // manual: started by "Retry now", which works even while automatic updates are paused.
+          function refresh(manual) {
+            if (pending || authBlocked) { return; }
+            var token = { manual: manual, controller: window.AbortController ? new AbortController() : null };
+            pending = token;
+            function stale() { return pending !== token || (paused && !token.manual); }
+            var timeout = token.controller ? setTimeout(function () { token.controller.abort(); }, 15000) : null;
+            fetch("/shadowdiff", {
+              credentials: "same-origin",
+              cache: "no-store",
+              headers: { Accept: "text/html" },
+              signal: token.controller ? token.controller.signal : undefined
+            }).then(function (response) {
+              if (stale()) { return "stale"; }
+              if (response.status === 401 || response.status === 403) { return "auth"; }
+              if (!response.ok) { return "error"; }
+              return response.text().then(function (text) {
+                if (stale()) { return "stale"; }
+                var doc = new DOMParser().parseFromString(text, "text/html");
+                var result = apply(doc);
+                return result === "invalid" ? "error" : result;
+              });
+            }).catch(function () {
+              return "error";
+            }).then(function (outcome) {
+              if (timeout !== null) { clearTimeout(timeout); }
+              if (pending !== token) { return; }
+              pending = null;
+              if (outcome === "stale") { schedule(interval); return; }
+              settle(outcome);
+            });
+          }
+
+          function setPaused(value) {
+            if (authBlocked) { return; }
+            paused = value;
+            waiting = false;
+            if (paused) { root.setAttribute("data-paused", ""); } else { root.removeAttribute("data-paused"); }
+            if (pauseButton) { setKey(pauseButton, paused ? "refresh.resume" : "refresh.pause", true); }
+            if (stateLabel) { setKey(stateLabel, paused ? "refresh.paused" : "refresh.auto", false); }
+            announce(paused ? "status.paused" : "status.resumed", "info");
+            if (paused) { cancelPending(); }
+            schedule(0);
+          }
+
+          if (pauseButton) {
+            pauseButton.addEventListener("click", function () { setPaused(!paused); });
+          }
+
+          if (retryButton) {
+            retryButton.addEventListener("click", function () {
+              if (authBlocked) { return; }
+              if (timer !== null) { clearTimeout(timer); timer = null; }
+              // An automatic request may already be in flight (for example a backoff retry). Replace it
+              // so the click always starts a fresh request instead of doing nothing.
+              cancelPending();
+              refresh(true);
+            });
+          }
+
+          document.addEventListener("visibilitychange", function () {
+            if (!document.hidden && !paused && !authBlocked && !pending && timer === null) { schedule(interval); }
+          });
+
+          schedule(interval);
+        })();
+        """;
+}
