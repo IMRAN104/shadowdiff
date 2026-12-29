@@ -24,6 +24,15 @@ public static class DashboardRenderer
     /// <summary>Retained examples longer than this many Unicode scalar values get a disclosure.</summary>
     internal const int ExamplePreviewLength = 120;
 
+    /// <summary>At most this many endpoint cards are rendered; the rest are reachable through the JSON stats.</summary>
+    internal const int MaxRenderedEndpoints = 100;
+
+    /// <summary>
+    /// At most this many difference rows (truncation markers included) are rendered across the whole page,
+    /// which keeps the document bounded however large a supported snapshot gets.
+    /// </summary>
+    internal const int MaxRenderedDiffRows = 1000;
+
     private const string PortfolioUrl = "https://demos.imranemon.xyz/";
     private const string GitHubUrl = "https://github.com/IMRAN104";
     private const string RepositoryUrl = "https://github.com/IMRAN104/shadowdiff";
@@ -274,8 +283,14 @@ public static class DashboardRenderer
             Banner(html, "banner-warning", IconAlert, "banner.incompleteTitle", "Some comparisons are incomplete", key, FormatNumber(c.Truncated), body);
         }
 
+        // Success needs completed comparisons that account for every recorded one. The worker stores a
+        // result before counting it, so a snapshot can briefly hold recorded comparisons that the
+        // counters (and the Comparisons card) do not show yet; that state is not reported as clean.
         var recorded = stats.Endpoints.Sum(e => (decimal)e.Compared);
+        var comparisons = (decimal)c.Completed + c.Truncated;
         var clean = recorded > 0
+            && comparisons > 0
+            && comparisons >= recorded
             && c.TotalDiffs == 0
             && c.Truncated == 0
             && stats.RejectedRecords == 0
@@ -313,22 +328,74 @@ public static class DashboardRenderer
         if (stats.Endpoints.Count == 0)
         {
             RenderEmptyState(html, stats);
+            html.Append("</section>\n");
+            return;
         }
-        else
+
+        // Endpoints render in snapshot order until either budget runs out. The list is built in a
+        // separate buffer so the omission notice, which needs the final counts, can precede it.
+        var list = new StringBuilder();
+        var rowBudget = MaxRenderedDiffRows;
+        var shownEndpoints = 0;
+        long shownRows = 0;
+        for (var i = 0; i < stats.Endpoints.Count && i < MaxRenderedEndpoints; i++)
         {
-            html.Append("<div class=\"endpoint-list\">\n");
-            for (var i = 0; i < stats.Endpoints.Count; i++)
+            var endpoint = stats.Endpoints[i];
+            if (rowBudget == 0 && endpoint.Diffs.Count > 0)
             {
-                RenderEndpoint(html, stats.Endpoints[i], i, stats.ExamplesRetained);
+                break;
             }
 
-            html.Append("</div>\n");
+            var rendered = RenderEndpoint(list, endpoint, i, stats.ExamplesRetained, rowBudget);
+            shownEndpoints++;
+            shownRows += rendered;
+            rowBudget -= rendered;
+            if (rendered < endpoint.Diffs.Count)
+            {
+                break;
+            }
         }
 
-        html.Append("</section>\n");
+        var totalRows = stats.Endpoints.Sum(e => (long)e.Diffs.Count);
+        RenderLimitNotice(html, shownEndpoints, stats.Endpoints.Count, shownRows, totalRows);
+        html.Append("<div class=\"endpoint-list\">\n");
+        html.Append(list);
+        html.Append("</div>\n</section>\n");
     }
 
-    private static void RenderEndpoint(StringBuilder html, EndpointSnapshot endpoint, int index, bool examplesRetained)
+    /// <summary>Explains, with shown and recorded counts, that part of the snapshot is only in the JSON stats.</summary>
+    private static void RenderLimitNotice(StringBuilder html, int shownEndpoints, int totalEndpoints, long shownRows, long totalRows)
+    {
+        var endpointsOmitted = shownEndpoints < totalEndpoints;
+        var rowsOmitted = shownRows < totalRows;
+        if (!endpointsOmitted && !rowsOmitted)
+        {
+            return;
+        }
+
+        html.Append("<div class=\"limit-note\" data-render-limit=\"\"><p class=\"limit-note-title\" data-i18n=\"limit.title\">Only part of the snapshot is shown</p>");
+        if (endpointsOmitted)
+        {
+            AppendCounted(html, "limit.endpoints", shownEndpoints, totalEndpoints,
+                $"Showing {FormatNumber(shownEndpoints)} of {FormatNumber(totalEndpoints)} endpoints.");
+        }
+
+        if (rowsOmitted)
+        {
+            AppendCounted(html, "limit.rows", shownRows, totalRows,
+                $"Showing {FormatNumber(shownRows)} of {FormatNumber(totalRows)} difference rows.");
+        }
+
+        html.Append(CultureInfo.InvariantCulture,
+            $"<p><span data-i18n=\"limit.json\">Full data for every endpoint is available in View JSON:</span> <a href=\"{StatsPath}\" data-focus-key=\"limit-json\"><code lang=\"en\" dir=\"ltr\">{StatsPath}</code></a></p></div>\n");
+    }
+
+    private static void AppendCounted(StringBuilder html, string key, long shown, long total, string english) =>
+        html.Append(CultureInfo.InvariantCulture,
+            $"<p data-i18n=\"{key}\" data-count=\"{FormatNumber(shown)}\" data-total=\"{FormatNumber(total)}\">{english}</p>");
+
+    /// <summary>Renders one endpoint card with at most <paramref name="rowBudget"/> rows; returns the rows rendered.</summary>
+    private static int RenderEndpoint(StringBuilder html, EndpointSnapshot endpoint, int index, bool examplesRetained, int rowBudget)
     {
         var truncated = endpoint.Diffs.Any(d => d.Kind == DiffKind.ComparisonTruncated);
         var drift = endpoint.WithDiffs > 0;
@@ -381,12 +448,25 @@ public static class DashboardRenderer
             html.Append("<p class=\"endpoint-note\" data-i18n=\"endpoint.detailsUnavailable\">Differences were detected, but their details are unavailable.</p>\n");
         }
 
+        var rendered = 0;
         if (endpoint.Diffs.Count > 0)
         {
-            RenderDiffTable(html, endpoint, realRows, examplesRetained);
+            rendered = RenderDiffTable(html, endpoint, realRows, examplesRetained, rowBudget);
+        }
+
+        var omitted = endpoint.Diffs.Count - rendered;
+        if (omitted > 0)
+        {
+            var key = omitted == 1 ? "endpoint.rowsOmitted.one" : "endpoint.rowsOmitted.other";
+            var body = omitted == 1
+                ? "1 more difference row for this endpoint is not shown."
+                : $"{FormatNumber(omitted)} more difference rows for this endpoint are not shown.";
+            html.Append(CultureInfo.InvariantCulture,
+                $"<p class=\"endpoint-note limit-note-row\" data-i18n=\"{key}\" data-count=\"{FormatNumber(omitted)}\">{body}</p>\n");
         }
 
         html.Append("</article>\n");
+        return rendered;
     }
 
     private static string EndpointTitle(string endpoint)
@@ -413,9 +493,14 @@ public static class DashboardRenderer
         return true;
     }
 
-    private static void RenderDiffTable(
-        StringBuilder html, EndpointSnapshot endpoint, List<DiffAggregateSnapshot> realRows, bool examplesRetained)
+    private static int RenderDiffTable(
+        StringBuilder html, EndpointSnapshot endpoint, List<DiffAggregateSnapshot> realRows, bool examplesRetained, int rowBudget)
     {
+        if (rowBudget <= 0)
+        {
+            return 0;
+        }
+
         var caption = examplesRetained
             ? "<caption data-i18n=\"table.captionOn\">Latest examples · All times UTC</caption>"
             : "<caption data-i18n=\"table.captionOff\">Recorded differences · All times UTC</caption>";
@@ -430,17 +515,31 @@ public static class DashboardRenderer
 
             """);
 
+        var rendered = 0;
         foreach (var diff in realRows)
         {
+            if (rendered == rowBudget)
+            {
+                break;
+            }
+
             RenderDiffRow(html, endpoint.Endpoint, diff, examplesRetained);
+            rendered++;
         }
 
         foreach (var marker in endpoint.Diffs.Where(d => d.Kind == DiffKind.ComparisonTruncated))
         {
+            if (rendered == rowBudget)
+            {
+                break;
+            }
+
             RenderTruncationMarker(html, marker);
+            rendered++;
         }
 
         html.Append("</tbody>\n</table>\n</div>\n");
+        return rendered;
     }
 
     private static void RenderDiffRow(StringBuilder html, string endpoint, DiffAggregateSnapshot diff, bool examplesRetained)
