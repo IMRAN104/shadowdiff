@@ -508,6 +508,187 @@ public class DashboardTests
 
     [Fact]
     public void Rows_and_endpoints_carry_stable_encoded_keys_for_refresh_reconciliation()
+    {
+        var diffs = new[]
+        {
+            new DiffAggregateSnapshot("$.a<b>", DiffKind.ValueMismatch, 1, TestJobs.Epoch, TestJobs.Epoch, null, null),
+            new DiffAggregateSnapshot("$", DiffKind.ComparisonTruncated, 1, TestJobs.Epoch, TestJobs.Epoch, "MaxDiffs", null),
+        };
+        var html = DashboardRenderer.Render(Direct(endpoints: [new EndpointSnapshot("GET /x\"y", 1, 1, 1, diffs)]));
+
+        Assert.Contains("data-endpoint-key=\"GET /x&quot;y\"", html, StringComparison.Ordinal);
+        Assert.Contains("<tr role=\"row\" data-row-key=\"$.a&lt;b&gt; | ValueMismatch\">", html, StringComparison.Ordinal);
+        Assert.Contains("<tr role=\"row\" class=\"row-truncated\" data-row-key=\"$ | ComparisonTruncated\">", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Live_region_and_focus_outlines_stay_available_in_compact_layouts()
+    {
+        var css = DashboardStyles.Css.ReplaceLineEndings("\n");
+
+        // An empty status region is collapsed visually but not removed from the accessibility tree.
+        var empty = BodyBetween(css, ".refresh-status:empty {", "}");
+        Assert.DoesNotContain("display: none", empty, StringComparison.Ordinal);
+        Assert.Contains("clip-path: inset(50%)", empty, StringComparison.Ordinal);
+
+        // The clipping table wrapper reserves the 3px outline + 3px offset around edge-aligned controls.
+        var wrap = BodyBetween(css, ".table-wrap {", "}");
+        Assert.Contains("overflow-x: auto", wrap, StringComparison.Ordinal);
+        Assert.Contains("padding: 6px", wrap, StringComparison.Ordinal);
+        Assert.Contains("margin: -6px", wrap, StringComparison.Ordinal);
+        Assert.Contains(":focus-visible {\n  outline: 3px solid var(--focus);\n  outline-offset: 3px;", css, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Saved_bengali_preference_hides_content_until_translated()
+    {
+        Assert.Contains("root.classList.add(\"i18n-pending\")", DashboardScript.Bootstrap, StringComparison.Ordinal);
+        Assert.Contains("root.classList.remove(\"i18n-pending\")", DashboardScript.Main, StringComparison.Ordinal);
+        Assert.Contains("html.i18n-pending body", DashboardStyles.Css, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Technical_identifiers_stay_english_and_left_to_right()
+    {
+        var html = DashboardRenderer.Render(Stats(s =>
+            s.Record("GET", "/orders/1", [new JsonDiff("$.total", DiffKind.ValueMismatch, "42.75", null)], TestJobs.Epoch)));
+
+        Assert.Contains("<span class=\"method\" lang=\"en\" dir=\"ltr\">GET</span>", html, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"path\" lang=\"en\" dir=\"ltr\">$.total</code>", html, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"kind-enum\" lang=\"en\" dir=\"ltr\">ValueMismatch</code>", html, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"example\" lang=\"en\" dir=\"ltr\">42.75</code>", html, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"example example-missing\" lang=\"en\" dir=\"ltr\">(absent)</code>", html, StringComparison.Ordinal);
+        Assert.Contains("<time class=\"numeric\" lang=\"en\" dir=\"ltr\" datetime=", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<code class=\"path\">", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<time class=\"numeric\" datetime=", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Bengali_utc_label_says_times_are_in_utc()
+    {
+        Assert.DoesNotContain("সব সময়", DashboardScript.Main, StringComparison.Ordinal);
+        Assert.Contains("\"table.captionOn\": \"সর্বশেষ উদাহরণ · সময় UTC অনুযায়ী\"", DashboardScript.Main, StringComparison.Ordinal);
+        Assert.Contains("সময় UTC অনুযায়ী।\"", DashboardScript.Main, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Disabled_buttons_and_disclosures_have_visible_states()
+    {
+        Assert.Contains(".btn:disabled {", DashboardStyles.Css, StringComparison.Ordinal);
+        Assert.Contains("cursor: not-allowed;", DashboardStyles.Css, StringComparison.Ordinal);
+        Assert.Contains(".pipeline-help summary::before {", DashboardStyles.Css, StringComparison.Ordinal);
+        Assert.Contains(".pipeline-help[open] summary::before {", DashboardStyles.Css, StringComparison.Ordinal);
+        Assert.Contains(".diff-table tbody tr:hover .example {", DashboardStyles.Css, StringComparison.Ordinal);
+    }
+
+    public static TheoryData<string> ScriptScenarios() => new()
+    {
+        "first_refresh_waits_one_interval_and_uses_same_origin_no_store",
+        "successful_refresh_updates_regions_but_keeps_shell",
+        "only_one_request_in_flight_and_timeout_aborts_it",
+        "pause_cancels_request_before_headers",
+        "pause_discards_response_whose_body_arrives_later",
+        "authentication_failure_stops_polling_and_locks_controls",
+        "forbidden_is_treated_as_authentication_failure",
+        "failures_back_off_and_keep_last_snapshot",
+        "retry_recovery_moves_focus_to_pause_control",
+        "retry_works_while_paused",
+        "refresh_preserves_endpoint_and_row_order",
+        "focused_summary_does_not_block_refresh_and_keeps_focus",
+        "focus_on_unkeyed_element_falls_back_to_main",
+        "text_selection_defers_update_and_shows_waiting_state",
+        "retry_during_automatic_request_starts_fresh_request",
+        "open_disclosures_survive_refresh",
+        "scroll_anchor_compensates_for_inserted_content",
+        "hidden_document_skips_polling",
+        "invalid_snapshot_is_an_error",
+        "saved_bengali_hides_page_until_translated",
+        "bootstrap_failsafe_reveals_page_without_body_script",
+        "english_default_never_hides_page",
+        "language_switch_persists_and_restores_english",
+        "theme_toggle_persists_choice",
+    };
+
+    /// <summary>
+    /// Runs the real <see cref="DashboardScript"/> text in Node against server-rendered pages, with a
+    /// minimal DOM, fake timers and a scripted fetch (tests/ShadowDiff.Proxy.Tests/DashboardScriptHarness.js).
+    /// Skipped locally when <c>node</c> is not on PATH; fails under CI (see <see cref="NodeTheoryAttribute"/>).
+    /// </summary>
+    [NodeTheory]
+    [MemberData(nameof(ScriptScenarios))]
+    public void Dashboard_script_scenario(string scenario)
+    {
+        var updatedDiffs = new[]
+        {
+            new DiffAggregateSnapshot("$.new", DiffKind.ExtraInShadow, 1, TestJobs.Epoch, TestJobs.Epoch, null, "1"),
+            new DiffAggregateSnapshot("$.y", DiffKind.TypeMismatch, 4, TestJobs.Epoch, TestJobs.Epoch, "1", "\"1\""),
+            new DiffAggregateSnapshot("$.x", DiffKind.ValueMismatch, 5, TestJobs.Epoch, TestJobs.Epoch, new string('a', 200), "\"b\""),
+            new DiffAggregateSnapshot("$", DiffKind.ComparisonTruncated, 1, TestJobs.Epoch, TestJobs.Epoch, "MaxDiffs", null),
+        };
+        var initial = Direct(
+            counters: ZeroCounters with { Completed = 4, TotalDiffs = 3 },
+            endpoints:
+            [
+                new EndpointSnapshot("GET /a", 3, 2, 2, [updatedDiffs[2] with { Count = 1 }, updatedDiffs[1] with { Count = 1 }]),
+                new EndpointSnapshot("GET /b", 1, 1, 1, [new DiffAggregateSnapshot("$.z", DiffKind.ValueMismatch, 1, TestJobs.Epoch, TestJobs.Epoch, "1", "2")]),
+            ],
+            examplesRetained: true);
+        var updated = initial with
+        {
+            GeneratedAt = TestJobs.Epoch.AddSeconds(5),
+            Counters = ZeroCounters with { Completed = 10, Truncated = 1, TotalDiffs = 12 },
+            Endpoints =
+            [
+                new EndpointSnapshot("GET /c", 1, 1, 1, [new DiffAggregateSnapshot("$.c", DiffKind.ValueMismatch, 1, TestJobs.Epoch, TestJobs.Epoch, "1", "2")]),
+                initial.Endpoints[1],
+                new EndpointSnapshot("GET /a", 9, 8, 10, updatedDiffs),
+            ],
+        };
+
+        var input = Path.Combine(Path.GetTempPath(), $"shadowdiff-dashboard-{Guid.NewGuid():N}.json");
+        File.WriteAllText(input, JsonSerializer.Serialize(new
+        {
+            bootstrap = DashboardScript.Bootstrap,
+            main = DashboardScript.Main,
+            pages = new Dictionary<string, string>
+            {
+                ["initial"] = DashboardRenderer.Render(initial),
+                ["updated"] = DashboardRenderer.Render(updated),
+            },
+        }));
+        try
+        {
+            var (exitCode, output) = NodeTheoryAttribute.Run(HarnessPath(), input, scenario);
+            Assert.True(exitCode == 0, output);
+            Assert.Contains("PASS " + scenario, output, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(input);
+        }
+    }
+
+    [NodeFact]
+    public void Script_scenarios_match_the_harness()
+    {
+        var (exitCode, output) = NodeTheoryAttribute.Run(HarnessPath(), "--list");
+        Assert.Equal(0, exitCode);
+        var listed = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal);
+        Assert.Equal(ScriptScenarios().Cast<object[]>().Select(row => (string)row[0]).Order(StringComparer.Ordinal), listed);
+    }
+
+    private static string HarnessPath()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "tests", "ShadowDiff.Proxy.Tests", "DashboardScriptHarness.js");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new FileNotFoundException("DashboardScriptHarness.js not found above " + AppContext.BaseDirectory);
     }
 
     private static int CountOccurrences(string text, string value)
@@ -522,6 +703,27 @@ public class DashboardTests
 
         return count;
     }
+
+    private static string BodyBetween(string text, string start, string end)
+    {
+        var from = text.IndexOf(start, StringComparison.Ordinal);
+        Assert.True(from >= 0, $"Missing {start}");
+        var to = text.IndexOf(end, from, StringComparison.Ordinal);
+        return text[from..to];
+    }
+
+    private static List<string> ScriptBodies(string html) =>
+        Regex.Matches(html.ReplaceLineEndings("\n"), "<script>\n(.*?)\n</script>", RegexOptions.Singleline)
+            .Select(m => m.Groups[1].Value)
+            .ToList();
+
+    private static ShadowDiffStats Direct(
+        ShadowCounters? counters = null,
+        QueueStats? queue = null,
+        long rejected = 0,
+        IReadOnlyList<EndpointSnapshot>? endpoints = null,
+        bool examplesRetained = false) =>
+        new(TestJobs.Epoch, counters ?? ZeroCounters, queue ?? new QueueStats(0, 100), rejected, endpoints ?? [], examplesRetained);
 
     [Fact]
     public void Stats_serialize_with_counters_queue_and_endpoint_diffs()
@@ -589,5 +791,86 @@ public class DashboardTests
             InMemoryDiffStore.DefaultMaxEndpoints, InMemoryDiffStore.DefaultMaxDiffKeysPerEndpoint, retainExamples);
         seed(store);
         return ShadowDiffStats.Create(metrics, queue, store, new FakeTimeProvider(TestJobs.Epoch));
+    }
+}
+
+/// <summary>
+/// Theory that needs a <c>node</c> executable. Locally it is skipped when node is not on PATH; under CI
+/// (the <c>CI</c> environment variable is set, as on GitHub Actions) it runs and fails instead, so a
+/// missing node can never turn the refresh-logic coverage into silent skips.
+/// </summary>
+public sealed class NodeTheoryAttribute : TheoryAttribute
+{
+    private static readonly TimeSpan ProcessTimeout = TimeSpan.FromSeconds(60);
+
+    private static readonly Lazy<bool> Available = new(() =>
+    {
+        try
+        {
+            return RunToEnd(Start("--version")).ExitCode == 0;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    });
+
+    public NodeTheoryAttribute()
+    {
+        Skip = SkipReason;
+    }
+
+    internal static string? SkipReason =>
+        Available.Value || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI"))
+            ? null
+            : "node is not on PATH (required when CI is set)";
+
+    internal static (int ExitCode, string Output) Run(params string[] args)
+    {
+        if (!Available.Value)
+        {
+            throw new InvalidOperationException("node is not on PATH; the dashboard script tests require it in CI.");
+        }
+
+        return RunToEnd(Start(args));
+    }
+
+    private static Process Start(params string[] args)
+    {
+        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var arg in args)
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        return Process.Start(start) ?? throw new InvalidOperationException("node did not start");
+    }
+
+    private static (int ExitCode, string Output) RunToEnd(Process process)
+    {
+        using (process)
+        {
+            // Both streams are drained asynchronously so the timeout below applies even if node hangs.
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(ProcessTimeout))
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit();
+                return (-1, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult() + "\nnode timed out");
+            }
+
+            process.WaitForExit();
+            return (process.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
+        }
+    }
+}
+
+/// <summary>Fact counterpart of <see cref="NodeTheoryAttribute"/>, with the same skip rule.</summary>
+public sealed class NodeFactAttribute : FactAttribute
+{
+    public NodeFactAttribute()
+    {
+        Skip = NodeTheoryAttribute.SkipReason;
     }
 }
