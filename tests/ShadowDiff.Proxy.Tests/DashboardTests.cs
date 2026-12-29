@@ -96,7 +96,8 @@ public class DashboardTests
     [Fact]
     public void Renders_no_drift_for_clean_endpoint()
     {
-        var html = DashboardRenderer.Render(Stats(store => store.Record("GET", "/health", [], TestJobs.Epoch)));
+        var stats = Stats(store => store.Record("GET", "/health", [], TestJobs.Epoch));
+        var html = DashboardRenderer.Render(stats with { Counters = ZeroCounters with { Completed = 1 } });
 
         Assert.Contains("GET /health", html, StringComparison.Ordinal);
         Assert.Contains("<span class=\"method\" lang=\"en\" dir=\"ltr\">GET</span> <span class=\"endpoint-path\" lang=\"en\" dir=\"ltr\">/health</span>", html, StringComparison.Ordinal);
@@ -105,6 +106,119 @@ public class DashboardTests
         Assert.Contains("All recorded comparisons matched under the configured rules.", html, StringComparison.Ordinal);
         Assert.DoesNotContain("<table", html, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Recorded_comparisons_without_counted_comparisons_never_claim_success()
+    {
+        // The worker records a result before counting it, so this snapshot is reachable briefly.
+        var clean = new EndpointSnapshot("GET /health", 1, 0, 0, []);
+        var html = DashboardRenderer.Render(Direct(endpoints: [clean]));
+
+        Assert.Contains("<dd class=\"stat-value numeric\">0</dd>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("banner banner-success", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("No drift detected", html, StringComparison.Ordinal);
+
+        // Fewer counted comparisons than recorded ones is the same race with more traffic.
+        html = DashboardRenderer.Render(Direct(counters: ZeroCounters with { Completed = 1 }, endpoints: [clean with { Compared = 2 }]));
+        Assert.DoesNotContain("banner banner-success", html, StringComparison.Ordinal);
+
+        html = DashboardRenderer.Render(Direct(counters: ZeroCounters with { Completed = 2 }, endpoints: [clean with { Compared = 2 }]));
+        Assert.Contains("banner banner-success", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Endpoints_beyond_the_render_cap_are_omitted_with_a_notice()
+    {
+        var endpoints = Enumerable.Range(0, 150).Select(i => new EndpointSnapshot($"GET /e{i}", 1, 0, 0, [])).ToList();
+        var html = DashboardRenderer.Render(Direct(counters: ZeroCounters with { Completed = 150 }, endpoints: endpoints));
+
+        Assert.Equal(DashboardRenderer.MaxRenderedEndpoints, CountOccurrences(html, "<article class=\"card endpoint\""));
+        Assert.Contains("data-endpoint-key=\"GET /e99\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-endpoint-key=\"GET /e100\"", html, StringComparison.Ordinal);
+        Assert.Contains("<p data-i18n=\"limit.endpoints\" data-count=\"100\" data-total=\"150\">Showing 100 of 150 endpoints.</p>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-i18n=\"limit.rows\"", html, StringComparison.Ordinal);
+        Assert.Contains("Full data for every endpoint is available in View JSON:</span> <a href=\"/shadowdiff/stats\" data-focus-key=\"limit-json\">", html, StringComparison.Ordinal);
+
+        // Global figures and the heading badge still describe the whole snapshot.
+        Assert.Contains("<span class=\"badge badge-neutral numeric\">150</span>", html, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"stat-denominator\">/ 150</span>", html, StringComparison.Ordinal);
+
+        // The notice sits above the list, inside the refreshed region.
+        Assert.True(html.IndexOf("data-render-limit", StringComparison.Ordinal) < html.IndexOf("<div class=\"endpoint-list\">", StringComparison.Ordinal));
+        Assert.True(html.IndexOf("data-refresh=\"content\"", StringComparison.Ordinal) < html.IndexOf("data-render-limit", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Row_budget_running_out_inside_an_endpoint_stops_the_list()
+    {
+        var b = DiffRows(599, "$.b").Append(new DiffAggregateSnapshot("$", DiffKind.ComparisonTruncated, 1, TestJobs.Epoch, TestJobs.Epoch, "MaxDiffs", null)).ToList();
+        var endpoints = new[]
+        {
+            new EndpointSnapshot("GET /a", 1, 1, 600, DiffRows(600, "$.a")),
+            new EndpointSnapshot("GET /b", 1, 1, 599, b),
+            new EndpointSnapshot("GET /c", 1, 0, 0, []),
+        };
+        var html = DashboardRenderer.Render(Direct(counters: ZeroCounters with { Completed = 3 }, endpoints: endpoints));
+
+        Assert.Equal(DashboardRenderer.MaxRenderedDiffRows, CountOccurrences(html, " data-row-key=\""));
+        Assert.Contains("data-row-key=\"$.b[399] | ValueMismatch\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-row-key=\"$.b[400] | ValueMismatch\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"row-truncated\"", html, StringComparison.Ordinal);
+        Assert.Contains("data-i18n=\"endpoint.rowsOmitted.other\" data-count=\"200\">200 more difference rows for this endpoint are not shown.</p>", html, StringComparison.Ordinal);
+        Assert.Equal(1, CountOccurrences(html, "data-i18n=\"endpoint.rowsOmitted"));
+
+        // The truncated card still says the comparison stopped early, and no later card renders.
+        Assert.Contains("Comparison stopped early", BodyBetween(html, "data-endpoint-key=\"GET /b\"", "</article>"), StringComparison.Ordinal);
+        Assert.DoesNotContain("data-endpoint-key=\"GET /c\"", html, StringComparison.Ordinal);
+        Assert.Contains(">Showing 2 of 3 endpoints.</p>", html, StringComparison.Ordinal);
+        Assert.Contains("<p data-i18n=\"limit.rows\" data-count=\"1,000\" data-total=\"1,200\">Showing 1,000 of 1,200 difference rows.</p>", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Single_omitted_row_uses_singular_note()
+    {
+        var html = DashboardRenderer.Render(Direct(endpoints: [new EndpointSnapshot("GET /a", 1, 1, 1001, DiffRows(1001, "$.a"))]));
+
+        Assert.Contains("data-count=\"1\">1 more difference row for this endpoint is not shown.</p>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-i18n=\"limit.endpoints\"", html, StringComparison.Ordinal);
+        Assert.Contains(">Showing 1,000 of 1,001 difference rows.</p>", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Snapshot_exactly_at_the_render_caps_has_no_notice()
+    {
+        var rows = DiffRows(10, "$.x");
+        var endpoints = Enumerable.Range(0, DashboardRenderer.MaxRenderedEndpoints).Select(i => new EndpointSnapshot($"GET /e{i}", 1, 1, 10, rows)).ToList();
+        var html = DashboardRenderer.Render(Direct(endpoints: endpoints));
+
+        Assert.Equal(DashboardRenderer.MaxRenderedEndpoints, CountOccurrences(html, "<article class=\"card endpoint\""));
+        Assert.Equal(DashboardRenderer.MaxRenderedDiffRows, CountOccurrences(html, " data-row-key=\""));
+        Assert.DoesNotContain("data-render-limit", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-i18n=\"endpoint.rowsOmitted", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Huge_snapshot_renders_bounded_output()
+    {
+        // The default store allows 1,000 endpoints with 1,000 difference keys each; long paths make each row large.
+        var rows = Enumerable.Range(0, 1000)
+            .Select(i => new DiffAggregateSnapshot("$." + new string('p', 400) + i.ToString(System.Globalization.CultureInfo.InvariantCulture), DiffKind.ValueMismatch, 1, TestJobs.Epoch, TestJobs.Epoch, null, null))
+            .ToList();
+        var endpoints = Enumerable.Range(0, 1000).Select(i => new EndpointSnapshot($"GET /e{i}", 1, 1, 1000, rows)).ToList();
+
+        var html = DashboardRenderer.Render(Direct(endpoints: endpoints));
+
+        Assert.True(html.Length < 4_000_000, $"Rendered {html.Length} characters");
+        Assert.Equal(DashboardRenderer.MaxRenderedDiffRows, CountOccurrences(html, " data-row-key=\""));
+        Assert.Contains(">Showing 1 of 1,000 endpoints.</p>", html, StringComparison.Ordinal);
+        Assert.Contains(">Showing 1,000 of 1,000,000 difference rows.</p>", html, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"badge badge-neutral numeric\">1,000</span>", html, StringComparison.Ordinal);
+    }
+
+    private static List<DiffAggregateSnapshot> DiffRows(int count, string prefix) =>
+        Enumerable.Range(0, count)
+            .Select(i => new DiffAggregateSnapshot($"{prefix}[{i}]", DiffKind.ValueMismatch, 1, TestJobs.Epoch, TestJobs.Epoch, null, null))
+            .ToList();
 
     [Fact]
     public void Endpoint_without_valid_method_renders_whole_string()
@@ -432,6 +546,8 @@ public class DashboardTests
             DashboardRenderer.Render(Direct(endpoints: [new EndpointSnapshot("GET /e", 1, 1, 1, [diffs[1]])])),
             DashboardRenderer.Render(Direct(endpoints: [new EndpointSnapshot("GET /f", 9, 9, 9, everyKind)], examplesRetained: true)),
             DashboardRenderer.Render(Direct(endpoints: [new EndpointSnapshot("GET /f", 9, 9, 9, everyKind)])),
+            DashboardRenderer.Render(Direct(endpoints: [.. Enumerable.Range(0, 101).Select(i => new EndpointSnapshot($"GET /g{i}", 1, 1, 12, DiffRows(12, "$.g")))])),
+            DashboardRenderer.Render(Direct(endpoints: [new EndpointSnapshot("GET /h", 1, 1, 1001, DiffRows(1001, "$.h"))])),
         };
 
         var keys = pages
@@ -581,6 +697,49 @@ public class DashboardTests
         Assert.Contains(".diff-table tbody tr:hover .example {", DashboardStyles.Css, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Whitespace_distinct_identifiers_render_distinctly()
+    {
+        var css = DashboardStyles.Css.ReplaceLineEndings("\n");
+        Assert.Contains("white-space: break-spaces", BodyBetween(css, ".endpoint-path {", "}"), StringComparison.Ordinal);
+        Assert.Contains("white-space: break-spaces", BodyBetween(css, "\n.path {", "}"), StringComparison.Ordinal);
+        Assert.Contains("white-space: pre-wrap", BodyBetween(css, "\n.example {", "}"), StringComparison.Ordinal);
+
+        var diffs = new[]
+        {
+            new DiffAggregateSnapshot("$.a b", DiffKind.ValueMismatch, 1, TestJobs.Epoch, TestJobs.Epoch, "\"x  y\"", "\"x y\""),
+            new DiffAggregateSnapshot("$.a  b", DiffKind.ValueMismatch, 1, TestJobs.Epoch, TestJobs.Epoch, null, null),
+        };
+        var html = DashboardRenderer.Render(Direct(endpoints: [new EndpointSnapshot("GET /a  b", 1, 1, 2, diffs)], examplesRetained: true));
+
+        Assert.Contains("<code class=\"path\" lang=\"en\" dir=\"ltr\">$.a b</code>", html, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"path\" lang=\"en\" dir=\"ltr\">$.a  b</code>", html, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"endpoint-path\" lang=\"en\" dir=\"ltr\">/a  b</span>", html, StringComparison.Ordinal);
+        Assert.Contains("&quot;x  y&quot;", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Bengali_labels_meet_minimum_size_and_line_height()
+    {
+        var css = DashboardStyles.Css.ReplaceLineEndings("\n");
+        var start = css.IndexOf("html[lang=\"bn\"] .badge,", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var selectors = css[start..css.IndexOf('{', start)];
+        foreach (var selector in new[] { ".badge", ".stat-sub", ".diff-table caption", ".diff-table th", ".cell-label", ".show-full" })
+        {
+            Assert.Contains("html[lang=\"bn\"] " + selector, selectors, StringComparison.Ordinal);
+        }
+
+        var body = BodyBetween(css, selectors + "{", "}");
+        Assert.Contains("font-size: var(--text-sm);", body, StringComparison.Ordinal);
+        Assert.Contains("--text-sm: 0.875rem;", css, StringComparison.Ordinal);
+        Assert.Contains("line-height: 1.7;", body, StringComparison.Ordinal);
+
+        // English sizes are unchanged.
+        Assert.Contains("font-size: var(--text-xs)", BodyBetween(css, "\n.badge {", "}"), StringComparison.Ordinal);
+        Assert.Contains("line-height: 1.5", BodyBetween(css, "\n.badge {", "}"), StringComparison.Ordinal);
+    }
+
     public static TheoryData<string> ScriptScenarios() => new()
     {
         "first_refresh_waits_one_interval_and_uses_same_origin_no_store",
@@ -595,17 +754,28 @@ public class DashboardTests
         "retry_works_while_paused",
         "refresh_preserves_endpoint_and_row_order",
         "focused_summary_does_not_block_refresh_and_keeps_focus",
-        "focus_on_unkeyed_element_falls_back_to_main",
+        "focused_disclosure_that_disappears_defers_until_focus_moves",
+        "focused_disclosure_leaving_by_blur_also_releases_update",
         "text_selection_defers_update_and_shows_waiting_state",
+        "clearing_selection_applies_held_update_without_new_request",
+        "paused_manual_retry_shows_waiting_and_completes_when_selection_clears",
+        "paused_polling_drops_automatic_held_update",
+        "failure_clears_stale_waiting_label",
         "retry_during_automatic_request_starts_fresh_request",
         "open_disclosures_survive_refresh",
+        "disclosure_opened_before_its_toggle_event_stays_open",
+        "scroll_anchor_keeps_row_midway_through_endpoint",
         "scroll_anchor_compensates_for_inserted_content",
+        "inline_script_in_refreshed_region_is_not_imported",
         "hidden_document_skips_polling",
         "invalid_snapshot_is_an_error",
         "saved_bengali_hides_page_until_translated",
         "bootstrap_failsafe_reveals_page_without_body_script",
+        "bengali_guard_timer_starts_after_parsing",
+        "bengali_limit_notice_fills_shown_and_total_counts",
         "english_default_never_hides_page",
         "language_switch_persists_and_restores_english",
+        "storage_clear_resets_language_and_theme",
         "theme_toggle_persists_choice",
     };
 
@@ -645,6 +815,19 @@ public class DashboardTests
             ],
         };
 
+        // The same refresh, except the long legacy example for GET /a $.x became short (no disclosure).
+        var shortened = updated with
+        {
+            Endpoints = [updated.Endpoints[0], updated.Endpoints[1], updated.Endpoints[2] with { Diffs = [updatedDiffs[0], updatedDiffs[1], updatedDiffs[2] with { ExamplePrimary = "\"a\"" }, updatedDiffs[3]] }],
+        };
+        var updatedHtml = DashboardRenderer.Render(updated);
+        const string ContentStart = "data-refresh=\"content\">\n";
+        Assert.Contains(ContentStart, updatedHtml, StringComparison.Ordinal);
+        var capped = initial with
+        {
+            Endpoints = [.. Enumerable.Range(0, DashboardRenderer.MaxRenderedEndpoints + 20).Select(i => new EndpointSnapshot($"GET /e{i}", 1, 0, 0, []))],
+        };
+
         var input = Path.Combine(Path.GetTempPath(), $"shadowdiff-dashboard-{Guid.NewGuid():N}.json");
         File.WriteAllText(input, JsonSerializer.Serialize(new
         {
@@ -653,7 +836,11 @@ public class DashboardTests
             pages = new Dictionary<string, string>
             {
                 ["initial"] = DashboardRenderer.Render(initial),
-                ["updated"] = DashboardRenderer.Render(updated),
+                ["updated"] = updatedHtml,
+                ["shortened"] = DashboardRenderer.Render(shortened),
+                // A response carrying markup the dashboard never renders: an inline script inside a refreshed region.
+                ["scripted"] = updatedHtml.Replace(ContentStart, ContentStart + "<script>window.injected = true;</script>\n", StringComparison.Ordinal),
+                ["capped"] = DashboardRenderer.Render(capped),
             },
         }));
         try
@@ -675,6 +862,30 @@ public class DashboardTests
         Assert.Equal(0, exitCode);
         var listed = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal);
         Assert.Equal(ScriptScenarios().Cast<object[]>().Select(row => (string)row[0]).Order(StringComparer.Ordinal), listed);
+    }
+
+    [Fact]
+    public void Node_probe_skips_locally_only_when_node_is_missing()
+    {
+        var missing = NodeTheoryAttribute.Classify(() => throw new System.ComponentModel.Win32Exception(2, "No such file or directory"));
+        Assert.Equal(NodeProbeOutcome.NotFound, missing.Outcome);
+        Assert.NotNull(NodeTheoryAttribute.SkipFor(missing, ci: false));
+        Assert.Null(NodeTheoryAttribute.SkipFor(missing, ci: true));
+
+        var available = NodeTheoryAttribute.Classify(() => (0, "v24.0.0\n"));
+        Assert.Equal(NodeProbeOutcome.Available, available.Outcome);
+        Assert.Null(NodeTheoryAttribute.SkipFor(available, ci: false));
+
+        // A node that exists but misbehaves is never mistaken for a missing one; the diagnostics say why.
+        var denied = NodeTheoryAttribute.Classify(() => throw new System.ComponentModel.Win32Exception(13, "Permission denied"));
+        var timedOut = NodeTheoryAttribute.Classify(() => (-1, "\nnode timed out"));
+        var crashed = NodeTheoryAttribute.Classify(() => (127, "error while loading shared libraries"));
+        foreach (var (probe, detail) in new[] { (denied, "Permission denied"), (timedOut, "node timed out"), (crashed, "exited with 127: error while loading shared libraries") })
+        {
+            Assert.Equal(NodeProbeOutcome.Failed, probe.Outcome);
+            Assert.Contains(detail, probe.Diagnostic, StringComparison.Ordinal);
+            Assert.Null(NodeTheoryAttribute.SkipFor(probe, ci: false));
+        }
     }
 
     private static string HarnessPath()
@@ -795,44 +1006,60 @@ public class DashboardTests
 }
 
 /// <summary>
-/// Theory that needs a <c>node</c> executable. Locally it is skipped when node is not on PATH; under CI
-/// (the <c>CI</c> environment variable is set, as on GitHub Actions) it runs and fails instead, so a
-/// missing node can never turn the refresh-logic coverage into silent skips.
+/// Theory that needs a <c>node</c> executable. Locally it is skipped only when node is genuinely not
+/// installed (the executable cannot be found); under CI (the <c>CI</c> environment variable is set, as on
+/// GitHub Actions) it runs and fails instead, so a missing node can never turn the refresh-logic coverage
+/// into silent skips. A node that is present but broken (timeout, nonzero exit, access denied) always
+/// fails the tests with the probe's diagnostics.
 /// </summary>
 public sealed class NodeTheoryAttribute : TheoryAttribute
 {
     private static readonly TimeSpan ProcessTimeout = TimeSpan.FromSeconds(60);
 
-    private static readonly Lazy<bool> Available = new(() =>
-    {
-        try
-        {
-            return RunToEnd(Start("--version")).ExitCode == 0;
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            return false;
-        }
-    });
+    private static readonly Lazy<NodeProbe> Probe = new(() => Classify(() => RunToEnd(Start("--version"))));
 
     public NodeTheoryAttribute()
     {
         Skip = SkipReason;
     }
 
-    internal static string? SkipReason =>
-        Available.Value || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI"))
-            ? null
-            : "node is not on PATH (required when CI is set)";
+    internal static string? SkipReason => SkipFor(Probe.Value, !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI")));
+
+    internal static string? SkipFor(NodeProbe probe, bool ci) =>
+        probe.Outcome == NodeProbeOutcome.NotFound && !ci ? "node is not on PATH (required when CI is set)" : null;
+
+    /// <summary>Runs <c>node --version</c> through <paramref name="probe"/> and classifies the result.</summary>
+    internal static NodeProbe Classify(Func<(int ExitCode, string Output)> probe)
+    {
+        try
+        {
+            var (exitCode, output) = probe();
+            return exitCode == 0
+                ? new NodeProbe(NodeProbeOutcome.Available, output.Trim())
+                : new NodeProbe(NodeProbeOutcome.Failed, $"`node --version` exited with {exitCode}: {output.Trim()}");
+        }
+        catch (System.ComponentModel.Win32Exception e) when (IsNotFound(e))
+        {
+            return new NodeProbe(NodeProbeOutcome.NotFound, e.Message);
+        }
+        catch (Exception e)
+        {
+            return new NodeProbe(NodeProbeOutcome.Failed, $"`node --version` could not run: {e}");
+        }
+    }
+
+    // ENOENT on Unix and ERROR_FILE_NOT_FOUND on Windows are both 2; ERROR_PATH_NOT_FOUND is 3.
+    private static bool IsNotFound(System.ComponentModel.Win32Exception e) => e.NativeErrorCode is 2 or 3;
 
     internal static (int ExitCode, string Output) Run(params string[] args)
     {
-        if (!Available.Value)
+        var probe = Probe.Value;
+        return probe.Outcome switch
         {
-            throw new InvalidOperationException("node is not on PATH; the dashboard script tests require it in CI.");
-        }
-
-        return RunToEnd(Start(args));
+            NodeProbeOutcome.Available => RunToEnd(Start(args)),
+            NodeProbeOutcome.NotFound => throw new InvalidOperationException("node is not on PATH; the dashboard script tests require it in CI."),
+            _ => throw new InvalidOperationException("node is installed but its probe failed: " + probe.Diagnostic),
+        };
     }
 
     private static Process Start(params string[] args)
@@ -874,3 +1101,12 @@ public sealed class NodeFactAttribute : FactAttribute
         Skip = NodeTheoryAttribute.SkipReason;
     }
 }
+
+internal enum NodeProbeOutcome
+{
+    Available,
+    NotFound,
+    Failed,
+}
+
+internal sealed record NodeProbe(NodeProbeOutcome Outcome, string Diagnostic);
