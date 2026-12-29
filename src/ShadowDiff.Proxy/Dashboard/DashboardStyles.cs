@@ -1398,3 +1398,189 @@ internal static class DashboardStyles
           display: grid;
           gap: var(--space-1);
           color: var(--text-primary);
+        }
+
+        .truncation-reason code {
+          color: var(--warning);
+          font-weight: var(--weight-semibold);
+          overflow-wrap: anywhere;
+        }
+
+        /* Compact: the same table markup laid out as structured records. */
+        @media (max-width: 63.99rem) {
+          .diff-table,
+          .diff-table tbody {
+            display: block;
+            width: 100%;
+          }
+
+          .diff-table caption {
+            display: block;
+          }
+
+          .diff-table colgroup {
+            display: none;
+          }
+
+          .diff-table thead {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+            white-space: nowrap;
+            border: 0;
+          }
+
+          .diff-table tr {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            gap: var(--space-3) var(--space-4);
+            padding: var(--space-4) 0;
+            border-top: 1px solid var(--border);
+          }
+
+          .diff-table tbody tr:hover {
+            background: transparent;
+          }
+
+          .diff-table tbody tr:hover .example {
+            background: var(--surface-subtle);
+            box-shadow: none;
+          }
+
+          .diff-table td,
+          .row-truncated td {
+            display: block;
+            padding: 0;
+            border: 0;
+            background: transparent;
+          }
+
+          .row-truncated {
+            padding-inline: var(--space-3);
+            border-radius: var(--radius-md);
+            background: var(--warning-bg);
+          }
+
+          .row-truncated:hover {
+            background: var(--warning-bg);
+          }
+
+          .diff-table .num {
+            text-align: end;
+          }
+
+          .cell-label {
+            display: block;
+            margin-bottom: var(--space-1);
+            color: var(--text-secondary);
+            font-size: var(--text-xs);
+            font-weight: var(--weight-semibold);
+          }
+
+          /* Path and count share the first line; kind and reason span the record. */
+          .cell-path { order: 1; }
+          .cell-count { order: 2; }
+          .cell-kind { order: 3; }
+          .cell-legacy,
+          .cell-reason { order: 4; }
+          .cell-rewrite { order: 5; }
+          .cell-first { order: 6; }
+          .cell-last { order: 7; }
+
+          .cell-kind,
+          .cell-reason {
+            grid-column: 1 / -1;
+          }
+        }
+
+        @media (max-width: 39.99rem) {
+          .diff-table tr {
+            grid-template-columns: minmax(0, 1fr);
+          }
+
+          .diff-table td {
+            grid-column: 1 / -1;
+          }
+
+          .diff-table .num {
+            text-align: start;
+          }
+
+          .endpoint-status {
+            flex-basis: 100%;
+          }
+        }
+
+        /* Empty state */
+        .empty-state {
+          justify-items: start;
+          gap: var(--space-3);
+        }
+
+        .empty-state svg {
+          width: 40px;
+          height: 40px;
+          color: var(--accent);
+        }
+
+        .empty-state p {
+          max-width: var(--reading-max);
+          color: var(--text-secondary);
+        }
+
+        .empty-state .empty-title {
+          color: var(--text-primary);
+          font-size: var(--text-lg);
+          font-weight: var(--weight-semibold);
+        }
+
+        html.js:not([data-paused]) .manual-refresh,
+        html:not(.js) .auto-claim,
+        html[data-paused] .auto-claim {
+          display: none;
+        }
+
+        .manual-refresh a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          font-weight: var(--weight-semibold);
+        }
+
+        @media (forced-colors: active) {
+          :focus-visible {
+            outline: 3px solid Highlight;
+          }
+
+          .btn,
+          .input,
+          .icon-button,
+          .language-select,
+          .badge,
+          .method,
+          .queue-meter,
+          .banner {
+            border: 1px solid ButtonText;
+          }
+
+          .refresh-dot {
+            background: CanvasText;
+          }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          *,
+          *::before,
+          *::after {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+            scroll-behavior: auto !important;
+          }
+        }
+        """;
+}
